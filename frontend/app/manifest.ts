@@ -13,9 +13,9 @@ export default function manifest(): MetadataRoute.Manifest {
       "Backgammon trainer with engine analysis, mistake review, and performance ratings.",
     start_url: "/",
     display: "standalone",
-    orientation: "landscape",
-    background_color: "#2e1a0c",
-    theme_color: "#2e1a0c",
+    orientation: "any",
+    background_color: "#102f2c",
+    theme_color: "#102f2c",
     icons: [
       {
         // Next.js auto-routes app/icon.tsx → /icon

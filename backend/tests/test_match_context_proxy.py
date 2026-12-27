@@ -21,6 +21,24 @@ def _candidate(equity: float) -> MoveCandidate:
     )
 
 
+def test_deciding_games_prefer_more_wins_even_when_gammons_favor_another_play() -> None:
+    risky = _candidate(0.3)
+    safer = _candidate(0.2)
+    safer.evaluation.win_probability = 0.6
+    safer.evaluation.lose_probability = 0.4
+    analysis = MoveAnalysisResult(best_move=risky, candidates=[risky, safer])
+
+    for length, white, black, cube in [(1, 0, 0, 1), (5, 4, 4, 1), (5, 3, 4, 2)]:
+        game = GameState.new_game("g1", GameMode.LOCAL, match_length=length)
+        game.score_white, game.score_black, game.cube_value = white, black, cube
+        adjusted = _apply_match_context_to_analysis(analysis, game, PlayerColor.WHITE)
+        assert adjusted.best_move is adjusted.candidates[0]
+        assert adjusted.best_move.move is safer.move
+        assert adjusted.best_move.equity == 2 * 0.6 - 1
+        assert adjusted.candidates[1].equity == 2 * 0.55 - 1
+    assert risky.equity == 0.3
+
+
 def test_match_proxy_is_not_applied_in_early_match_at_cube_1() -> None:
     game = GameState.new_game("g1", GameMode.LOCAL, match_length=5)
     analysis = MoveAnalysisResult(

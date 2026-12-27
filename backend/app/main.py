@@ -1,17 +1,20 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import Enum
 from random import choice, choices, randint
 from string import ascii_uppercase, digits
+from threading import RLock
 from time import monotonic
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from fastapi.concurrency import run_in_threadpool
+from pydantic import BaseModel, Field, TypeAdapter
+from starlette.middleware.gzip import GZipMiddleware
 
 from .domain import (
     BoardState,
@@ -33,9 +36,11 @@ from .engine import (
     create_default_engine,
 )
 from . import stats_db
+from .snapshots import SnapshotStore
 
 app = FastAPI(title="Backgammon API")
 
+app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=3)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -46,6 +51,8 @@ app.add_middleware(
 
 # Bring up the SQLite stats schema on boot (idempotent).
 stats_db.init_db()
+SNAPSHOTS = SnapshotStore.configured()
+_restore_lock = RLock()
 
 IN_MEMORY_GAMES: dict[str, GameState] = {}
 ONLINE_LOBBIES: dict[str, "OnlineLobby"] = {}
@@ -66,22 +73,14 @@ def _env_bool(name: str, default: bool) -> bool:
     return raw.strip().lower() not in ("", "0", "false", "no", "off")
 
 
-# Post-move analysis engine. Rollouts are DISABLED by default because the
-# `gnubg_nn.rollout()` C function in this build returns garbage values
-# (a fixed ~0.975 win probability for any opening-phase position) and
-# frequently segfaults (access violation 3221225477). We rely instead on
-# `gnubg_nn.best_move()`'s own ranking + evaluations, which are correctly
-# perspective-flipped post-move.
-#
-# N-ply lookahead is also left at 0 because gnubg_nn.best_move with
-# n_plies > 0 segfaults on Windows when called from FastAPI's worker threads.
-#
-# Override via env if you have a working gnubg_nn build:
-#   TOLLEH_ANALYSIS_PLIES        (default 0; raise only if main-thread-only)
+# Native lookahead runs in a separate process. Keep two plies for the
+# shortlist and use static scores for moves pruned by the engine.
+# Override via env:
+#   TOLLEH_ANALYSIS_PLIES        (default 2; gnubg "Strong")
 #   TOLLEH_ANALYSIS_ROLLOUTS     (default false; rollout is broken here)
 #   TOLLEH_ROLLOUT_GAMES         (default 216; lower = faster, less accurate)
 #   TOLLEH_ROLLOUT_TOP_K         (default 5; how many top candidates to rollout)
-_ANALYSIS_PLIES = _env_int("TOLLEH_ANALYSIS_PLIES", 0)
+_ANALYSIS_PLIES = _env_int("TOLLEH_ANALYSIS_PLIES", 2)
 _ANALYSIS_ROLLOUTS = _env_bool("TOLLEH_ANALYSIS_ROLLOUTS", False)
 _ANALYSIS_ROLLOUT_GAMES = _env_int("TOLLEH_ROLLOUT_GAMES", 216)
 _ANALYSIS_ROLLOUT_TOP_K = _env_int("TOLLEH_ROLLOUT_TOP_K", 5)
@@ -92,8 +91,11 @@ ENGINE = GnuBgEngine(
     rollout_games=_ANALYSIS_ROLLOUT_GAMES,
     rollout_top_k=_ANALYSIS_ROLLOUT_TOP_K,
 )
+# Computer player keeps its existing 1-ply search — bumping this affects
+# every move it makes and would noticeably slow gameplay. Analysis is
+# decoupled and only runs on demand (post-move card + HINT button).
 COMPUTER_RANKING_ENGINE = create_default_engine(n_plies=1)
-COMPUTER_ROLL_DISPLAY_SECONDS = 0.75
+COMPUTER_ROLL_DISPLAY_SECONDS = 0.38
 COMPUTER_MOVED_DISPLAY_SECONDS = 0.5
 
 
@@ -319,6 +321,11 @@ class MoveAnalysisResponse(BaseModel):
     rollout_candidates_scored: int = 0
     rollout_errors: list[str] | None = None
     opening_book_applied: bool = False
+
+
+class CompactMovesResponse(BaseModel):
+    # Each step is [source, destination]. Null means bar or borne off.
+    sequences: list[list[tuple[int | None, int | None]]]
 
 
 class LegalMovesResponse(BaseModel):
@@ -593,8 +600,55 @@ def _serialize_game_state(
     )
 
 
+_match_json = TypeAdapter(tuple[GameState, list[TurnHistoryEntry], OnlineGameSession | None])
+_lobby_json = TypeAdapter(OnlineLobby)
+
+
+def _save_game(game: GameState) -> None:
+    if SNAPSHOTS is None:
+        return
+    session = ONLINE_GAME_SESSIONS.get(game.game_id)
+    state = (game, GAME_MOVE_HISTORY[game.game_id], session)
+    records = {f"game:{game.game_id}": _match_json.dump_json(state)}
+    if session:
+        lobby = _find_lobby(session.lobby_code)
+        if lobby and lobby.game_id == game.game_id:
+            records[f"lobby:{lobby.lobby_code}"] = _lobby_json.dump_json(lobby)
+    SNAPSHOTS.save(records)
+
+
+def _find_game(game_id: str) -> GameState | None:
+    # Two phones can be the first to reconnect at the same time. Both must
+    # get the same live object, including its history and private player IDs.
+    with _restore_lock:
+        game = IN_MEMORY_GAMES.get(game_id)
+        if game is None and SNAPSHOTS is not None:
+            data = SNAPSHOTS.load(f"game:{game_id}")
+            if data is not None:
+                game, history, session = _match_json.validate_json(data)
+                # A monotonic deadline from the previous process is meaningless.
+                if game.computer_turn_ready_at is not None:
+                    game.computer_turn_ready_at = 0.0
+                GAME_MOVE_HISTORY[game_id] = history
+                if session:
+                    ONLINE_GAME_SESSIONS[game_id] = session
+                IN_MEMORY_GAMES[game_id] = game
+        return game
+
+
+def _find_lobby(code: str) -> OnlineLobby | None:
+    code = code.upper()
+    with _restore_lock:
+        lobby = ONLINE_LOBBIES.get(code)
+        if lobby is None and SNAPSHOTS is not None:
+            data = SNAPSHOTS.load(f"lobby:{code}")
+            if data is not None:
+                lobby = ONLINE_LOBBIES[code] = _lobby_json.validate_json(data)
+        return lobby
+
+
 def _get_game_or_404(game_id: str) -> GameState:
-    game = IN_MEMORY_GAMES.get(game_id)
+    game = _find_game(game_id)
     if game is None:
         raise HTTPException(status_code=404, detail=f"Game '{game_id}' was not found.")
     return game
@@ -604,7 +658,7 @@ def _generate_lobby_code() -> str:
     alphabet = ascii_uppercase + digits
     for _ in range(200):
         code = "".join(choices(alphabet, k=6))
-        if code not in ONLINE_LOBBIES:
+        if _find_lobby(code) is None:
             return code
     raise HTTPException(status_code=500, detail="Could not generate unique lobby code.")
 
@@ -631,6 +685,7 @@ def _create_online_game_from_lobby(lobby: OnlineLobby) -> OnlineGameSession:
     )
     ONLINE_GAME_SESSIONS[game_id] = session
     lobby.game_id = game_id
+    _save_game(game)
     return session
 
 
@@ -794,10 +849,30 @@ def _match_adjusted_equity(
     return base + (0.012 * win_edge) + (0.010 * gammon_win) - (0.010 * gammon_lose)
 
 
+def _single_win_decides_match(game: GameState) -> bool:
+    """Either player wins the match with an ordinary win at the current cube."""
+    return min(game.score_white, game.score_black) + game.cube_value >= game.match_length
+
+
+def _win_only_evaluation(
+    evaluation: EvaluationResult, after: BoardState, player: PlayerColor
+) -> EvaluationResult:
+    # The heuristic evaluator can assign tiny, unequal chances to positions
+    # already decided on the board. Check the mover's win before the next roll.
+    win = evaluation.win_probability
+    opponent = BoardState.opponent(player)
+    last_point = 24 if opponent == PlayerColor.BLACK else 1
+    if after.borne_off_counts[player] == 15:
+        win = 1.0
+    elif after.borne_off_counts[opponent] == 14 and after.get_point(last_point).owner == opponent:
+        win = 0.0
+    return replace(evaluation, win_probability=win, lose_probability=1 - win, equity=2 * win - 1)
+
+
 def _should_apply_match_proxy(
     game: GameState, *, points_to_win_player: int, points_to_win_opponent: int
 ) -> bool:
-    # Single game or plain money-like start: no proxy.
+    # A one-point match has an exact win-only valuation.
     if game.match_length <= 1:
         return False
 
@@ -818,7 +893,8 @@ def _apply_match_context_to_analysis(
 ) -> MoveAnalysisResult:
     player_need = max(1, game.match_length - _score_for(game, player))
     opponent_need = max(1, game.match_length - _score_for(game, BoardState.opponent(player)))
-    if not _should_apply_match_proxy(
+    win_only = _single_win_decides_match(game)
+    if not win_only and not _should_apply_match_proxy(
         game,
         points_to_win_player=player_need,
         points_to_win_opponent=opponent_need,
@@ -827,29 +903,31 @@ def _apply_match_context_to_analysis(
 
     adjusted: list[MoveCandidate] = []
     for candidate in analysis.candidates:
-        adjusted_equity = _match_adjusted_equity(
-            candidate.evaluation,
-            cube_value=game.cube_value,
-            points_to_win_player=player_need,
-            points_to_win_opponent=opponent_need,
-        )
-        adjusted.append(
-            MoveCandidate(
-                move=candidate.move,
-                resulting_board=candidate.resulting_board,
-                evaluation=candidate.evaluation,
-                equity=adjusted_equity,
+        evaluation = candidate.evaluation
+        if win_only:
+            # A win is +1 and a loss is -1, regardless of gammons. Use the
+            # same scale for native, rollout and heuristic candidates.
+            evaluation = _win_only_evaluation(evaluation, candidate.resulting_board, player)
+            adjusted_equity = evaluation.equity
+        else:
+            adjusted_equity = _match_adjusted_equity(
+                evaluation,
+                cube_value=game.cube_value,
+                points_to_win_player=player_need,
+                points_to_win_opponent=opponent_need,
             )
-        )
+        adjusted.append(replace(candidate, evaluation=evaluation, equity=adjusted_equity))
     adjusted.sort(key=lambda c: c.equity, reverse=True)
-    return MoveAnalysisResult(
+    method = "Ranked by win probability" if win_only else "Match-aware proxy applied"
+    return replace(
+        analysis,
         best_move=adjusted[0] if adjusted else None,
         candidates=adjusted,
-        ranking_method=f"{analysis.ranking_method} | Match-aware proxy applied (to {game.match_length}, score {_score_for(game, player)}-{_score_for(game, BoardState.opponent(player))}, cube {game.cube_value}).",
-        rollout_used=analysis.rollout_used,
-        rollout_candidates_scored=analysis.rollout_candidates_scored,
-        rollout_errors=analysis.rollout_errors,
-        opening_book_applied=analysis.opening_book_applied,
+        ranking_method=(
+            f"{analysis.ranking_method} | {method} (to {game.match_length}, "
+            f"score {_score_for(game, player)}-{_score_for(game, BoardState.opponent(player))}, "
+            f"cube {game.cube_value})."
+        ),
     )
 
 
@@ -941,6 +1019,7 @@ def _build_explanation(
     your_eval: EvaluationResult,
     best_eval: EvaluationResult,
     player: PlayerColor,
+    win_only: bool = False,
 ) -> MoveExplanationResponse:
     your_f = _board_features(your_board, player)
     best_f = _board_features(best_board, player)
@@ -968,7 +1047,7 @@ def _build_explanation(
         )
 
     gammon_delta = best_eval.gammon_win_probability - your_eval.gammon_win_probability
-    if gammon_delta >= 0.03:
+    if not win_only and gammon_delta >= 0.03:
         best_reasons.append(
             f"Increases your gammon-win chances by about {gammon_delta * 100:.0f}%."
         )
@@ -1018,7 +1097,7 @@ def _build_explanation(
         )
 
     lose_gammon_delta = your_eval.gammon_lose_probability - best_eval.gammon_lose_probability
-    if lose_gammon_delta >= 0.03:
+    if not win_only and lose_gammon_delta >= 0.03:
         your_drawbacks.append(
             f"Raises the chance you lose a gammon by about {lose_gammon_delta * 100:.0f}%."
         )
@@ -1062,11 +1141,13 @@ def _build_post_move_analysis(
             opening_book_applied=False,
         )
 
+    win_only = _single_win_decides_match(game)
     ranked = ENGINE.rank_moves(
         board_state_before_move=board_state_before_move,
         dice_roll=dice_roll,
         player_color=player,
-        deduplicate_final_states=False,
+        deduplicate_final_states=True,
+        win_only=win_only,
     )
     ranked = _apply_match_context_to_analysis(ranked, game=game, player=player)
 
@@ -1107,7 +1188,11 @@ def _build_post_move_analysis(
         )
 
     if user_candidate is None:
-        user_eval = ENGINE.evaluate_position(user_resulting_board, player)
+        # After the move the opponent is on roll, just as in the ranked list.
+        opponent_eval = ENGINE.evaluate_position(user_resulting_board, BoardState.opponent(player))
+        user_eval = GnuBgEngine._flip_post_move_eval(opponent_eval)
+        if win_only:
+            user_eval = _win_only_evaluation(user_eval, user_resulting_board, player)
         user_equity = user_eval.equity
     else:
         user_eval = user_candidate.evaluation
@@ -1125,6 +1210,7 @@ def _build_post_move_analysis(
             your_eval=user_eval,
             best_eval=ranked.best_move.evaluation,
             player=player,
+            win_only=win_only,
         )
 
     return PostMoveAnalysisResponse(
@@ -1201,19 +1287,20 @@ def _record_turn_history_entry(
 
 
 def _thinking_delay_for_difficulty(difficulty: ComputerDifficulty) -> float:
-    if difficulty == ComputerDifficulty.BEGINNER:
-        return 0.35
-    if difficulty == ComputerDifficulty.INTERMEDIATE:
-        return 0.55
-    if difficulty == ComputerDifficulty.ADVANCED:
-        return 0.7
-    return 0.5
+    return 0.25 if difficulty == ComputerDifficulty.BEGINNER else 0.35
 
 
 def _progress_computer_turn(game: GameState) -> None:
     if game.mode != GameMode.VS_COMPUTER or game.winner is not None:
         return
 
+    before = game.computer_turn_phase
+    _advance_computer_phase(game)
+    if game.computer_turn_phase != before:
+        _save_game(game)
+
+
+def _advance_computer_phase(game: GameState) -> None:
     if game.current_turn != COMPUTER_PLAYER:
         if game.computer_turn_phase == ComputerTurnPhase.MOVED:
             ready_at = game.computer_turn_ready_at
@@ -1316,12 +1403,16 @@ def _choose_computer_turn(
     if game.current_dice_roll is None:
         return choice(legal_turn_moves)
 
+    win_only = _single_win_decides_match(game)
     ranked = COMPUTER_RANKING_ENGINE.rank_moves(
         board_state_before_move=game.board_state,
         dice_roll=game.current_dice_roll,
         player_color=game.current_turn,
-        deduplicate_final_states=False,
+        deduplicate_final_states=True,
+        win_only=win_only,
     )
+    if win_only:
+        ranked = _apply_match_context_to_analysis(ranked, game, game.current_turn)
 
     if not ranked.candidates or ranked.best_move is None:
         return choice(legal_turn_moves)
@@ -1366,6 +1457,8 @@ def create_lobby(request: CreateLobbyRequest | None = None) -> CreateLobbyRespon
         host_player_id=host_player_id,
         match_length=request.match_length,
     )
+    if SNAPSHOTS is not None:
+        SNAPSHOTS.save({f"lobby:{lobby_code}": _lobby_json.dump_json(ONLINE_LOBBIES[lobby_code])})
     return CreateLobbyResponse(
         lobby_code=lobby_code,
         player_id=host_player_id,
@@ -1377,7 +1470,7 @@ def create_lobby(request: CreateLobbyRequest | None = None) -> CreateLobbyRespon
 
 @app.get("/lobbies/{lobby_code}", response_model=LobbyStatusResponse)
 def get_lobby_status(lobby_code: str) -> LobbyStatusResponse:
-    lobby = ONLINE_LOBBIES.get(lobby_code.upper())
+    lobby = _find_lobby(lobby_code)
     if lobby is None:
         raise HTTPException(status_code=404, detail="Lobby not found.")
 
@@ -1393,7 +1486,7 @@ def get_lobby_status(lobby_code: str) -> LobbyStatusResponse:
 
 @app.post("/lobbies/{lobby_code}/join", response_model=JoinLobbyResponse)
 def join_lobby(lobby_code: str, request: JoinLobbyRequest | None = None) -> JoinLobbyResponse:
-    lobby = ONLINE_LOBBIES.get(lobby_code.upper())
+    lobby = _find_lobby(lobby_code)
     if lobby is None:
         raise HTTPException(status_code=404, detail="Lobby not found.")
 
@@ -1458,17 +1551,21 @@ def create_game(request: CreateGameRequest) -> GameStateResponse:
         match_length=request.match_length,
     )
     _initialize_opening_roll(game)
-    _progress_computer_turn(game)
     IN_MEMORY_GAMES[game_id] = game
     GAME_MOVE_HISTORY[game_id] = []
+    _save_game(game)
     return _serialize_game_state(game)
 
 
 @app.post("/games/{game_id}/cube/offer", response_model=GameStateResponse)
-async def offer_double(game_id: str, request: CubeActionRequest) -> GameStateResponse:
+async def offer_double(
+    game_id: str, request: CubeActionRequest, player_id: str | None = None
+) -> GameStateResponse:
     game = _get_game_or_404(game_id)
     if game.winner is not None:
         raise HTTPException(status_code=400, detail="Match is already finished.")
+    if game.mode == GameMode.ONLINE_MULTIPLAYER:
+        _require_online_player(game, player_id, require_current_turn=True)
     if request.player != game.current_turn:
         raise HTTPException(status_code=400, detail="Only current player may offer double.")
     if game.cube_offered_by is not None:
@@ -1495,13 +1592,16 @@ async def offer_double(game_id: str, request: CubeActionRequest) -> GameStateRes
             else:
                 _start_next_game_in_match(game, starting_player=request.player)
 
+    _save_game(game)
     response = _serialize_game_state(game)
     await BROADCASTS.broadcast_game_state(game)
     return response
 
 
 @app.post("/games/{game_id}/cube/respond", response_model=GameStateResponse)
-async def respond_double(game_id: str, request: CubeActionRequest) -> GameStateResponse:
+async def respond_double(
+    game_id: str, request: CubeActionRequest, player_id: str | None = None
+) -> GameStateResponse:
     game = _get_game_or_404(game_id)
     if game.cube_offered_by is None:
         raise HTTPException(status_code=400, detail="No pending cube offer.")
@@ -1509,6 +1609,8 @@ async def respond_double(game_id: str, request: CubeActionRequest) -> GameStateR
         raise HTTPException(status_code=400, detail="action must be 'accept' or 'reject'.")
     offering_player = game.cube_offered_by
     responding_player = BoardState.opponent(offering_player)
+    if game.mode == GameMode.ONLINE_MULTIPLAYER and _require_online_player(game, player_id) != responding_player:
+        raise HTTPException(status_code=403, detail="Only the opponent may respond.")
     if request.player != responding_player:
         raise HTTPException(status_code=400, detail="Only opponent may respond to cube offer.")
 
@@ -1516,6 +1618,7 @@ async def respond_double(game_id: str, request: CubeActionRequest) -> GameStateR
         game.cube_value *= 2
         game.cube_owner = responding_player
         game.cube_offered_by = None
+        _save_game(game)
         response = _serialize_game_state(game)
         await BROADCASTS.broadcast_game_state(game)
         return response
@@ -1528,6 +1631,7 @@ async def respond_double(game_id: str, request: CubeActionRequest) -> GameStateR
         game.winner = offering_player
     else:
         _start_next_game_in_match(game, starting_player=offering_player)
+    _save_game(game)
     response = _serialize_game_state(game)
     await BROADCASTS.broadcast_game_state(game)
     return response
@@ -1566,6 +1670,7 @@ async def roll_dice(game_id: str, player_id: str | None = None) -> RollDiceRespo
         raise HTTPException(status_code=400, detail="Resolve pending cube offer first.")
 
     game.current_dice_roll = DiceRoll(die_1=randint(1, 6), die_2=randint(1, 6))
+    _save_game(game)
     await BROADCASTS.broadcast_game_state(game)
     return RollDiceResponse(
         game_id=game.game_id,
@@ -1635,46 +1740,15 @@ async def apply_turn_move(
         die_2=game.current_dice_roll.die_2,
     )
 
-    legal_turn_moves_for_display = game.board_state.generate_legal_turn_moves(
-        player=game.current_turn, dice_roll=game.current_dice_roll
-    )
     all_legal_turn_move_orders = game.board_state.generate_legal_turn_moves(
         player=game.current_turn,
         dice_roll=game.current_dice_roll,
         deduplicate_final_states=False,
     )
     if not all_legal_turn_move_orders:
-        requested_turn = TurnMove(
-            player=turn_move.player,
-            dice_roll=dice_roll_before_move,
-            moves=[],
-        )
-        if turn_move.moves:
-            raise HTTPException(
-                status_code=400,
-                detail="No legal moves are available for the current player and dice roll.",
-            )
-
-        post_move_analysis = _build_post_move_analysis(
-            board_state_before_move=board_state_before_move,
-            dice_roll=dice_roll_before_move,
-            player=turn_move.player,
-            your_move=requested_turn,
-            game=game,
-        )
-        _apply_turn_and_advance(game, requested_turn)
-        _record_turn_history_entry(
-            game=game,
-            player=requested_turn.player,
-            dice_roll=dice_roll_before_move,
-            move_played=requested_turn,
-            board_before=board_state_before_move,
-            board_after=game.board_state.copy(),
-            analysis_result=post_move_analysis,
-        )
-        response = _serialize_game_state(game, post_move_analysis=post_move_analysis)
-        await BROADCASTS.broadcast_game_state(game, post_move_analysis=post_move_analysis)
-        return response
+        all_legal_turn_move_orders = [
+            TurnMove(player=turn_move.player, dice_roll=dice_roll_before_move, moves=[])
+        ]
 
     try:
         requested_moves = [
@@ -1701,6 +1775,9 @@ async def apply_turn_move(
         for legal_turn in all_legal_turn_move_orders
     )
     if not is_legal:
+        legal_turn_moves_for_display = game.board_state.generate_legal_turn_moves(
+            player=game.current_turn, dice_roll=game.current_dice_roll
+        )
         raise HTTPException(
             status_code=400,
             detail={
@@ -1712,7 +1789,12 @@ async def apply_turn_move(
             },
         )
 
-    post_move_analysis = _build_post_move_analysis(
+    # A deep search must not hold the event loop for every other match.
+    # Keep the actual roll object as a token so two submissions that race
+    # cannot both advance the same turn after waiting for the engine.
+    active_roll = game.current_dice_roll
+    post_move_analysis = await run_in_threadpool(
+        _build_post_move_analysis,
         board_state_before_move=board_state_before_move,
         dice_roll=dice_roll_before_move,
         player=turn_move.player,
@@ -1720,6 +1802,8 @@ async def apply_turn_move(
         game=game,
     )
 
+    if game.current_dice_roll is not active_roll:
+        raise HTTPException(status_code=409, detail="This turn was already played.")
     try:
         _apply_turn_and_advance(game, requested_turn)
     except MoveValidationError as exc:
@@ -1735,6 +1819,7 @@ async def apply_turn_move(
         analysis_result=post_move_analysis,
     )
 
+    _save_game(game)
     response = _serialize_game_state(game, post_move_analysis=post_move_analysis)
     await BROADCASTS.broadcast_game_state(game, post_move_analysis=post_move_analysis)
     return response
@@ -1799,27 +1884,32 @@ def analyze_game_position(
         board_state_before_move=game.board_state,
         dice_roll=DiceRoll(die_1=dice.die_1, die_2=dice.die_2),
         player_color=player,
+        win_only=_single_win_decides_match(game),
     )
     analysis = _apply_match_context_to_analysis(analysis, game=game, player=player)
     return _serialize_move_analysis_result(analysis)
 
 
-@app.get("/games/{game_id}/legal-moves", response_model=LegalMovesResponse)
-def get_legal_moves(game_id: str) -> LegalMovesResponse:
+@app.get("/games/{game_id}/legal-moves")
+def get_legal_moves(
+    game_id: str, compact: bool = False
+) -> LegalMovesResponse | CompactMovesResponse:
     game = _get_game_or_404(game_id)
     _progress_computer_turn(game)
 
-    if game.winner is not None:
-        return LegalMovesResponse(moves=[])
-
-    if game.current_dice_roll is None:
-        return LegalMovesResponse(moves=[])
+    if game.winner is not None or game.current_dice_roll is None:
+        return CompactMovesResponse(sequences=[]) if compact else LegalMovesResponse(moves=[])
 
     legal_turns = game.board_state.generate_legal_turn_moves(
         player=game.current_turn,
         dice_roll=game.current_dice_roll,
         deduplicate_final_states=False,
     )
+    if compact:
+        return CompactMovesResponse(sequences=[
+            [(move.from_point, move.to_point) for move in turn.moves]
+            for turn in legal_turns
+        ])
     return LegalMovesResponse(
         moves=[_serialize_turn_move(turn_move) for turn_move in legal_turns]
     )
@@ -1827,7 +1917,7 @@ def get_legal_moves(game_id: str) -> LegalMovesResponse:
 
 @app.websocket("/ws/games/{game_id}")
 async def game_updates_socket(websocket: WebSocket, game_id: str) -> None:
-    game = IN_MEMORY_GAMES.get(game_id)
+    game = _find_game(game_id)
     if game is None:
         await websocket.close(code=4404)
         return

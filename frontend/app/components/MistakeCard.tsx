@@ -3,9 +3,8 @@
 /**
  * Inline mistake feedback card.
  *
- * Floats over the board's bottom-right corner (inside .board-shell) the moment
- * a sub-optimal move is committed. Surfaces the four pieces of information the
- * user actually wants right now:
+ * Sits beside the board, or opens from the review bar in fullscreen and
+ * short landscape layouts. Shows:
  *   1. How bad was it (severity badge)
  *   2. By how much (equity loss)
  *   3. What was the better play (your-vs-best)
@@ -17,7 +16,8 @@
  * Keyboard: Escape dismisses.
  */
 
-import { useEffect } from "react";
+import { useEffect, useId, useState } from "react";
+import { cssOf, palette } from "../lib/theme";
 
 type MoveQualityClass = "GOOD" | "INACCURACY" | "ERROR" | "BLUNDER";
 
@@ -93,6 +93,8 @@ export default function MistakeCard({
   arrowsVisible = true,
   onToggleArrows,
 }: Props) {
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const detailsId = useId();
   // Esc to dismiss
   useEffect(() => {
     if (!feedback || feedback.classification === "GOOD") return;
@@ -108,17 +110,41 @@ export default function MistakeCard({
   }
 
   const meta = tierMeta[feedback.classification];
+  const yourLabel = (
+    <span className="review-key">
+      {onToggleArrows && (
+        <i
+          aria-hidden
+          style={{ background: cssOf(palette.yourMarkFill), borderColor: cssOf(palette.yourMarkEdge) }}
+        />
+      )}
+      Your move
+    </span>
+  );
+  const bestLabel = (
+    <span className="review-key">
+      {onToggleArrows && (
+        <i
+          aria-hidden
+          style={{ background: cssOf(palette.bestMarkFill), borderColor: cssOf(palette.bestMarkEdge) }}
+        />
+      )}
+      Best move
+    </span>
+  );
 
   const footerTags: string[] = [];
-  if (feedback.ranking_method) footerTags.push(feedback.ranking_method);
+  if (feedback.ranking_method?.includes("fallback")) footerTags.push("Estimated with the basic evaluator");
   if (feedback.rollout_used) {
     const n = feedback.rollout_candidates_scored;
     footerTags.push(typeof n === "number" && n > 0 ? `rollout · ${n} trials` : "rollout");
   }
   if (feedback.opening_book_applied) footerTags.push("opening book");
 
-  return (
+  const details = (
     <div
+      id={detailsId}
+      data-open={detailsOpen}
       className={`mistake-card ${meta.cls}`}
       role="status"
       aria-live="polite"
@@ -166,7 +192,7 @@ export default function MistakeCard({
       <div className="mistake-card-moves">
         <div className="mistake-card-move-line">
           <div>
-            <div className="mistake-card-move-lbl">Your move</div>
+            <div className="mistake-card-move-lbl">{yourLabel}</div>
             <div className="mistake-card-move-play">{formatMove(feedback.your_move)}</div>
           </div>
           <div className="mistake-card-move-eq">
@@ -180,7 +206,7 @@ export default function MistakeCard({
         </div>
         <div className="mistake-card-move-line mistake-card-move-best">
           <div>
-            <div className="mistake-card-move-lbl">Best move</div>
+            <div className="mistake-card-move-lbl">{bestLabel}</div>
             <div className="mistake-card-move-play">{formatMove(feedback.best_move)}</div>
           </div>
           <div className="mistake-card-move-eq">
@@ -192,6 +218,11 @@ export default function MistakeCard({
             ) : null}
           </div>
         </div>
+        {onToggleArrows && (
+          <div className="review-key-note">
+            Dots show where checkers start and land. Two dots mean both plays use that point.
+          </div>
+        )}
       </div>
 
       {feedback.explanation &&
@@ -226,7 +257,10 @@ export default function MistakeCard({
           <button
             type="button"
             className="mistake-card-btn mistake-card-btn-primary"
-            onClick={onReplayBest}
+            onClick={() => {
+              setDetailsOpen(false);
+              onReplayBest();
+            }}
           >
             Replay best
           </button>
@@ -235,7 +269,10 @@ export default function MistakeCard({
           <button
             type="button"
             className="mistake-card-btn mistake-card-btn-secondary"
-            onClick={onReplayYour}
+            onClick={() => {
+              setDetailsOpen(false);
+              onReplayYour();
+            }}
           >
             Replay my move
           </button>
@@ -259,7 +296,7 @@ export default function MistakeCard({
             className="mistake-card-btn mistake-card-btn-continue"
             onClick={onContinue}
           >
-            Continue to opponent's turn
+            Back to play
           </button>
         </div>
       ) : null}
@@ -272,5 +309,30 @@ export default function MistakeCard({
         </div>
       ) : null}
     </div>
+  );
+
+  return (
+    <>
+      <div className="review-bar" role="group" aria-label="Move review">
+        {onToggleArrows && arrowsVisible && (
+          <div className="review-keys">
+            {yourLabel}
+            {bestLabel}
+          </div>
+        )}
+        <button
+          type="button"
+          aria-expanded={detailsOpen}
+          aria-controls={detailsId}
+          onClick={() => setDetailsOpen(!detailsOpen)}
+        >
+          {detailsOpen ? "Hide details" : "Details"}
+        </button>
+        <button type="button" className="primary" onClick={onContinue ?? onDismiss}>
+          Skip review
+        </button>
+      </div>
+      {details}
+    </>
   );
 }

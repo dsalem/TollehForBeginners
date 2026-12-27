@@ -1,14 +1,35 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import BackgammonPixiBoard from "./components/BackgammonPixiBoard";
+import dynamic from "next/dynamic";
+
+const BackgammonPixiBoard = dynamic(() => import("./components/BackgammonPixiBoard"), {
+  ssr: false,
+  loading: () => <div className="loading-board">Setting up the board…</div>,
+});
 import StartGameOverlay from "./components/StartGameOverlay";
 import MistakeCard from "./components/MistakeCard";
 import GameOverBanner from "./components/GameOverBanner";
 import { perfFromMoveHistory } from "./lib/perfRating";
 import MistakeHistory, { type MistakeHistoryEntry } from "./components/MistakeHistory";
-import RotatePrompt from "./components/RotatePrompt";
-import { adaptBoardForRenderer } from "./lib/boardAdapter";
+import {
+  adaptBoardForRenderer,
+  type BoardState,
+  type DiceRoll,
+  type PlayerColor,
+  type SingleCheckerMovePayload,
+  type TurnMoveResponse,
+} from "./lib/boardAdapter";
+import {
+  type Flight,
+  applyMoveToBoard,
+  cloneBoard,
+  isOpponentTurn,
+  opponent,
+  planTurn,
+} from "./lib/turnPlayback";
+import RollButton from "./components/RollButton";
+import { matchStorage, type SavedMatch } from "./lib/savedMatch";
 import {
   defaultStats,
   loadStats,
@@ -18,39 +39,9 @@ import {
   type GameStats,
 } from "./lib/stats";
 
-type PlayerColor = "WHITE" | "BLACK";
 type GameMode = "LOCAL" | "VS_COMPUTER" | "ONLINE_MULTIPLAYER";
 type ComputerDifficulty = "BEGINNER" | "INTERMEDIATE" | "ADVANCED" | "EXPERT";
 type ComputerTurnPhase = "IDLE" | "ROLLING" | "THINKING" | "MOVED";
-
-type PointState = {
-  owner: PlayerColor | null;
-  checker_count: number;
-};
-
-type DiceRoll = {
-  die_1: number;
-  die_2: number;
-};
-
-type BoardState = {
-  points: PointState[];
-  bar_counts: Record<PlayerColor, number>;
-  borne_off_counts: Record<PlayerColor, number>;
-};
-
-type SingleCheckerMovePayload = {
-  from_point: number | null;
-  to_point: number | null;
-  from_bar: boolean;
-  to_borne_off: boolean;
-};
-
-type TurnMoveResponse = {
-  player: PlayerColor;
-  dice_roll: DiceRoll;
-  moves: Array<SingleCheckerMovePayload & { player: PlayerColor }>;
-};
 
 type EvaluationResultResponse = {
   equity: number;
@@ -79,9 +70,11 @@ type MoveAnalysisResponse = {
   opening_book_applied: boolean;
 };
 
-type LegalMovesResponse = {
-  moves: TurnMoveResponse[];
-};
+type LegalMovesResponse =
+  | { moves: TurnMoveResponse[] }
+  | {
+      sequences: [number | null, number | null][][];
+    };
 
 type MoveQualityClass = "GOOD" | "INACCURACY" | "ERROR" | "BLUNDER";
 
@@ -190,9 +183,19 @@ const API_BASE_URL = (
   process.env.NEXT_PUBLIC_API_BASE_URL?.trim() || "http://localhost:8000"
 ).replace(/\/+$/, "");
 const WS_BASE_URL = API_BASE_URL.replace(/^http/i, "ws");
+const API_HOST = new URL(API_BASE_URL).hostname;
+const savedMatch = matchStorage(API_BASE_URL);
+const MATCH_UNAVAILABLE = "This match is no longer available. Please start a new game.";
 
-function opponent(player: PlayerColor): PlayerColor {
-  return player === "WHITE" ? "BLACK" : "WHITE";
+function onlineMatch(joined: JoinLobbyResponse): SavedMatch {
+  return {
+    gameId: joined.game_id,
+    online: {
+      playerId: joined.player_id,
+      color: joined.player_color,
+      lobbyCode: joined.lobby_code,
+    },
+  };
 }
 
 /** A compact stringified hash of a board state — used to detect whether
@@ -204,93 +207,10 @@ function boardHash(board: BoardState): string {
   return `${points}|w${board.bar_counts.WHITE}b${board.bar_counts.BLACK}|W${board.borne_off_counts.WHITE}B${board.borne_off_counts.BLACK}`;
 }
 
-function cloneBoard(board: BoardState): BoardState {
-  return {
-    points: board.points.map((point) => ({
-      owner: point.owner,
-      checker_count: point.checker_count,
-    })),
-    bar_counts: {
-      WHITE: board.bar_counts.WHITE,
-      BLACK: board.bar_counts.BLACK,
-    },
-    borne_off_counts: {
-      WHITE: board.borne_off_counts.WHITE,
-      BLACK: board.borne_off_counts.BLACK,
-    },
-  };
-}
-
-function applyMoveToBoard(
-  board: BoardState,
-  player: PlayerColor,
-  move: SingleCheckerMovePayload
-): boolean {
-  if (move.from_bar) {
-    if (board.bar_counts[player] <= 0) {
-      return false;
-    }
-    board.bar_counts[player] -= 1;
-  } else {
-    if (move.from_point === null) {
-      return false;
-    }
-
-    const source = board.points[move.from_point - 1];
-    if (!source || source.owner !== player || source.checker_count <= 0) {
-      return false;
-    }
-
-    source.checker_count -= 1;
-    if (source.checker_count === 0) {
-      source.owner = null;
-    }
-  }
-
-  if (move.to_borne_off) {
-    board.borne_off_counts[player] += 1;
-    return true;
-  }
-
-  if (move.to_point === null) {
-    return false;
-  }
-
-  const destination = board.points[move.to_point - 1];
-  if (!destination) {
-    return false;
-  }
-
-  const opposingPlayer = opponent(player);
-  if (destination.owner === opposingPlayer && destination.checker_count >= 2) {
-    return false;
-  }
-
-  if (destination.owner === opposingPlayer && destination.checker_count === 1) {
-    board.bar_counts[opposingPlayer] += 1;
-    destination.owner = player;
-    destination.checker_count = 1;
-    return true;
-  }
-
-  if (destination.owner === null) {
-    destination.owner = player;
-    destination.checker_count = 1;
-    return true;
-  }
-
-  if (destination.owner !== player) {
-    return false;
-  }
-
-  destination.checker_count += 1;
-  return true;
-}
-
 function moveToLabel(move: SingleCheckerMovePayload): string {
   const source = move.from_bar ? "BAR" : `P${move.from_point ?? "?"}`;
   const destination = move.to_borne_off ? "OFF" : `P${move.to_point ?? "?"}`;
-  return `${source} -> ${destination}`;
+  return `${source} → ${destination}`;
 }
 
 function turnMoveToLabel(turnMove: TurnMoveResponse): string {
@@ -319,10 +239,7 @@ function moveKey(move: SingleCheckerMovePayload): string {
   return `${source}->${destination}`;
 }
 
-function sameMove(
-  left: SingleCheckerMovePayload,
-  right: SingleCheckerMovePayload
-): boolean {
+function sameMove(left: SingleCheckerMovePayload, right: SingleCheckerMovePayload): boolean {
   return (
     left.from_point === right.from_point &&
     left.to_point === right.to_point &&
@@ -333,7 +250,7 @@ function sameMove(
 
 function isPrefix(
   candidate: SingleCheckerMovePayload[],
-  prefix: SingleCheckerMovePayload[]
+  prefix: SingleCheckerMovePayload[],
 ): boolean {
   if (prefix.length > candidate.length) {
     return false;
@@ -347,22 +264,9 @@ function isPrefix(
   return true;
 }
 
-function sameTurnMove(
-  left: TurnMoveResponse | null,
-  right: TurnMoveResponse | null
-): boolean {
-  if (!left || !right) {
-    return false;
-  }
-  if (left.moves.length !== right.moves.length) {
-    return false;
-  }
-  return left.moves.every((move, index) => sameMove(move, right.moves[index]));
-}
-
 function sameTurnMoveIgnoringOrder(
   left: TurnMoveResponse | null,
-  right: TurnMoveResponse | null
+  right: TurnMoveResponse | null,
 ): boolean {
   if (!left || !right) {
     return false;
@@ -374,28 +278,6 @@ function sameTurnMoveIgnoringOrder(
   const leftKeys = left.moves.map((move) => moveKey(move)).sort();
   const rightKeys = right.moves.map((move) => moveKey(move)).sort();
   return leftKeys.every((key, index) => key === rightKeys[index]);
-}
-
-function buildMoveHighlightGroups(turnMove: TurnMoveResponse | null): {
-  sourcePoints: Set<number>;
-  destinationPoints: Set<number>;
-} {
-  const sourcePoints = new Set<number>();
-  const destinationPoints = new Set<number>();
-  if (!turnMove) {
-    return { sourcePoints, destinationPoints };
-  }
-
-  for (const move of turnMove.moves) {
-    if (move.from_point !== null) {
-      sourcePoints.add(move.from_point);
-    }
-    if (move.to_point !== null) {
-      destinationPoints.add(move.to_point);
-    }
-  }
-
-  return { sourcePoints, destinationPoints };
 }
 
 function pipIndexesForDie(value: number): number[] {
@@ -434,7 +316,7 @@ function renderDie(value: number, keyPrefix: string) {
 function computeAutoMoveFromSource(
   player: PlayerColor,
   source: SourceSelection,
-  dieValue: number
+  dieValue: number,
 ): SingleCheckerMovePayload {
   if (source.kind === "bar") {
     return {
@@ -530,7 +412,8 @@ function extractLegalMoveHints(detail: unknown): string[] {
 // Endpoints that block on the gnubg analysis engine (post-move analysis with
 // rollouts, computer turn ranking) can legitimately take 15–30s on Windows
 // because each rollout candidate spawns a Python subprocess. Give them a
-// generous ceiling; everything else stays at the snappy 12s default.
+// generous ceiling. An idle Railway Free service can also need time to
+// wake up on any request, including one made after a break mid-game.
 const ANALYSIS_BLOCKING_PATTERNS: RegExp[] = [
   /\/games\/[^/]+\/move$/,
   /\/games\/[^/]+\/computer\/step$/,
@@ -538,7 +421,8 @@ const ANALYSIS_BLOCKING_PATTERNS: RegExp[] = [
 ];
 
 function timeoutForPath(path: string): number {
-  return ANALYSIS_BLOCKING_PATTERNS.some((re) => re.test(path)) ? 60000 : 12000;
+  if (API_HOST.endsWith(".railway.app")) return 60000;
+  return ANALYSIS_BLOCKING_PATTERNS.some((re) => re.test(path.split("?")[0])) ? 60000 : 12000;
 }
 
 async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
@@ -546,25 +430,26 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
   const timeout = window.setTimeout(() => controller.abort(), timeoutForPath(path));
   let response: Response;
   try {
+    const headers = new Headers(init?.headers);
+    if (init?.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+    if (/\.ngrok(?:-free)?\.(?:dev|app|io)$/.test(API_HOST)) {
+      headers.set("ngrok-skip-browser-warning", "true");
+    }
     response = await fetch(`${API_BASE_URL}${path}`, {
       ...init,
       signal: controller.signal,
       cache: "no-store",
-      headers: {
-        "Content-Type": "application/json",
-        // Free ngrok serves a browser-warning HTML interstitial to clients
-        // that look like browsers; this header opts out so fetch() gets JSON.
-        "ngrok-skip-browser-warning": "true",
-        ...(init?.headers ?? {}),
-      },
+      headers,
     });
   } catch (caught) {
     if (caught instanceof DOMException && caught.name === "AbortError") {
       const seconds = Math.round(timeoutForPath(path) / 1000);
       throw new Error(
-        `Request timed out after ${seconds}s. The server may be slow or unreachable — retrying may help.`
+        `Request timed out after ${seconds}s. The server may be slow or unreachable — retrying may help.`,
       );
     }
+    if (caught instanceof TypeError)
+      throw new Error("Can’t reach the game server. Check your connection and try again.");
     throw caught;
   } finally {
     window.clearTimeout(timeout);
@@ -574,6 +459,15 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
   const body = hasJson ? await response.json() : null;
 
   if (!response.ok) {
+    const gameId = /^\/games\/([^/?]+)/.exec(path)?.[1];
+    if (
+      response.status === 404 &&
+      gameId &&
+      (path === `/games/${gameId}` || body?.detail === `Game '${gameId}' was not found.`)
+    ) {
+      savedMatch.forget(gameId);
+      throw new Error(MATCH_UNAVAILABLE);
+    }
     const error = new Error(extractErrorMessage(body?.detail ?? body)) as Error & {
       detail?: unknown;
     };
@@ -581,57 +475,70 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
     throw error;
   }
 
+  if (!body) throw new Error("Unexpected server response. Please retry.");
   return body as T;
 }
 
 export default function Home() {
-  const [mobileTab, setMobileTab] = useState<"play" | "match" | "review" | "settings">("play");
+  const guide = useRef<HTMLDialogElement>(null);
   const [game, setGame] = useState<GameStateResponse | null>(null);
   const [selectedSource, setSelectedSource] = useState<SourceSelection | null>(null);
+  // Validate rapid taps against the complete draft while drawing the queue
+  // one checker at a time. Drags already moved on screen with the pointer.
+  const [draftFlights, setDraftFlights] = useState<(Flight & { queuedByTap?: boolean })[]>([]);
   const [pendingMoves, setPendingMoves] = useState<SingleCheckerMovePayload[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [legalMoveHints, setLegalMoveHints] = useState<string[]>([]);
   const [analysis, setAnalysis] = useState<MoveAnalysisResponse | null>(null);
-  const [legalTurns, setLegalTurns] = useState<TurnMoveResponse[]>([]);
+  const [legal, setLegal] = useState<{ key: string; moves: TurnMoveResponse[] } | null>(null);
+  const [legalFailed, setLegalFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
-  const [postMoveFeedback, setPostMoveFeedback] =
-    useState<PostMoveAnalysisResponse | null>(null);
+  const [postMoveFeedback, setPostMoveFeedback] = useState<PostMoveAnalysisResponse | null>(null);
+  const [pauseReview, setPauseReview] = useState(true);
   const [awaitingReviewAck, setAwaitingReviewAck] = useState(false);
   const [mistakeCardDismissed, setMistakeCardDismissed] = useState(false);
   const [arrowsVisible, setArrowsVisible] = useState(true);
-  const [replayKey, setReplayKey] = useState(0);
-  const [replayMove, setReplayMove] = useState<TurnMoveResponse | null>(null);
-  // While a replay is animating, render the pre-move board underneath so the
-  // ghosted-checker animation starts from the position the user faced before
-  // the move. We advance through post-move-N states as each sub-move plays so
-  // the stacks visibly shrink/grow (the user wants to see "I had 4 here, now
-  // I have 3 plus a blot here").
-  const [replayBoardOverride, setReplayBoardOverride] = useState<BoardState | null>(null);
-  const replayTimeoutsRef = useRef<number[]>([]);
-  const cancelReplayTimers = () => {
-    for (const id of replayTimeoutsRef.current) {
-      window.clearTimeout(id);
-    }
-    replayTimeoutsRef.current = [];
-  };
+  const [replay, setReplay] = useState<{
+    before: BoardState;
+    turn: TurnMoveResponse;
+    id: string;
+  } | null>(null);
+  const replayNumber = useRef(0);
+  const [progress, setProgress] = useState({ id: "", index: 0 });
+  const [watched, setWatched] = useState("");
+  const [rolling, setRolling] = useState(false);
+  const rollPending = useRef(false);
+
   useEffect(() => {
     setMistakeCardDismissed(false);
     setArrowsVisible(true);
-    setReplayMove(null);
-    setReplayBoardOverride(null);
-    cancelReplayTimers();
+    setReplay(null);
   }, [postMoveFeedback]);
-  useEffect(() => {
-    return cancelReplayTimers;
-  }, []);
-  const [computerDifficulty, setComputerDifficulty] =
-    useState<ComputerDifficulty>("ADVANCED");
+  const [computerDifficulty, setComputerDifficulty] = useState<ComputerDifficulty>("BEGINNER");
   const [matchLength, setMatchLength] = useState<1 | 3 | 5 | 7 | 9>(1);
   const [joinCodeInput, setJoinCodeInput] = useState("");
   const [onlineLobbyCode, setOnlineLobbyCode] = useState<string | null>(null);
   const [onlinePlayerId, setOnlinePlayerId] = useState<string | null>(null);
   const [onlinePlayerColor, setOnlinePlayerColor] = useState<PlayerColor | null>(null);
   const [isWaitingForOnlineOpponent, setIsWaitingForOnlineOpponent] = useState(false);
+  const [resume, setResume] = useState<SavedMatch | null>(null);
+  useEffect(() => {
+    if (game) {
+      // On short screens the setup button can be a full scroll below the top.
+      // Start the match with both rows of checkers and the controls in view.
+      window.scrollTo(0, 0);
+      setResume(null);
+      return;
+    }
+    const refresh = (event?: StorageEvent) => {
+      if (!event?.key || event.key === savedMatch.key) setResume(savedMatch.load());
+    };
+    refresh();
+    window.addEventListener("storage", refresh);
+    return () => window.removeEventListener("storage", refresh);
+  }, [game?.game_id]);
+
   // Local win/loss tracker. Hydrated from localStorage after mount so we
   // don't bleed window-only access into SSR (Next.js would crash on
   // `localStorage` during the initial render otherwise).
@@ -642,6 +549,7 @@ export default function Home() {
   // Record each match exactly once when the backend reports a winner.
   useEffect(() => {
     if (!game?.winner || !game.game_id) return;
+    savedMatch.forget(game.game_id);
     setGameStats((prev) => {
       const next = recordOutcome({
         stats: prev,
@@ -663,43 +571,62 @@ export default function Home() {
   const [diceOrder, setDiceOrder] = useState<[number, number] | null>(null);
   const [selectedHistoryIndex, setSelectedHistoryIndex] = useState<number | null>(null);
   const [isBusy, setIsBusy] = useState(false);
-  const [isDiceRollingVisual, setIsDiceRollingVisual] = useState(false);
-  const [recentlyMovedPoints, setRecentlyMovedPoints] = useState<Set<number>>(new Set());
-  const previousGameRef = useRef<GameStateResponse | null>(null);
-  const initializedRollKeyRef = useRef<string | null>(null);
-
-  const topLeftPoints = useMemo(() => [13, 14, 15, 16, 17, 18], []);
-  const topRightPoints = useMemo(() => [19, 20, 21, 22, 23, 24], []);
-  const bottomLeftPoints = useMemo(() => [12, 11, 10, 9, 8, 7], []);
-  const bottomRightPoints = useMemo(() => [6, 5, 4, 3, 2, 1], []);
-
-  const interactionBoard = useMemo(() => {
-    if (replayBoardOverride) {
-      return replayBoardOverride;
+  // History is shared by computer polling and online broadcasts. Derive
+  // playback in the same render as the update, before the final board can
+  // flash on screen. A duplicate snapshot must not play a turn twice.
+  const entry = game?.move_history.at(-1);
+  const turnId =
+    game && entry ? `${game.game_id}/${entry.timestamp}/${game.move_history.length}` : "";
+  const remote = Boolean(
+    game &&
+    entry &&
+    turnId !== watched &&
+    isOpponentTurn(game.mode, onlinePlayerColor, entry.player) &&
+    entry.move_played.moves.length,
+  );
+  const playbackId = remote ? turnId : replay?.id;
+  const playingTurn = remote ? entry?.move_played : replay?.turn;
+  const before = remote ? entry?.board_before : replay?.before;
+  const flights = useMemo(
+    () => (before && playingTurn ? planTurn(before, playingTurn) : []),
+    [before, playingTurn],
+  );
+  const step = playbackId === progress.id ? progress.index : 0;
+  const historyFlight = flights[step] ?? null;
+  const flight = historyFlight ?? draftFlights[0] ?? null;
+  // Speed up the current checker and every tap behind it, including the last
+  // one. Forced turns, replays and a fresh tap start at normal speed.
+  const fastForward = !historyFlight && draftFlights.some((move) => move.queuedByTap);
+  const watching = remote && !!historyFlight;
+  const finishPlayback = () => {
+    if (remote) setWatched(turnId);
+    setReplay(null);
+  };
+  const landChecker = () => {
+    if (!historyFlight) {
+      setDraftFlights((queue) => queue.slice(1));
+      return;
     }
-    if (!game) {
-      return null;
-    }
+    if (playbackId && step + 1 < flights.length) setProgress({ id: playbackId, index: step + 1 });
+    else finishPlayback();
+  };
 
-    const draftBoard = cloneBoard(game.board_state);
-    for (const draftMove of pendingMoves) {
-      const applied = applyMoveToBoard(draftBoard, game.current_turn, draftMove);
-      if (!applied) {
-        return game.board_state;
-      }
-    }
-    return draftBoard;
-  }, [game, pendingMoves, replayBoardOverride]);
+  // Keep every intermediate position, including moves made by dragging.
+  // Undo can then replay the last leg with the precise original stack heights.
+  const draftSteps = useMemo(
+    () =>
+      game ? planTurn(game.board_state, { player: game.current_turn, moves: pendingMoves }) : [],
+    [game, pendingMoves],
+  );
+  const interactionBoard = draftSteps.at(-1)?.after ?? game?.board_state ?? null;
   const pipCounts = useMemo(() => {
-    if (!interactionBoard) {
-      return null;
-    }
-    const white = computePipCount(interactionBoard, "WHITE");
-    const black = computePipCount(interactionBoard, "BLACK");
-    return { white, black };
-  }, [interactionBoard]);
+    // Count the moving checker at its source until it actually lands.
+    const visible = flight?.reverse ? flight.after : (flight?.before ?? interactionBoard);
+    if (!visible) return null;
+    return { white: computePipCount(visible, "WHITE"), black: computePipCount(visible, "BLACK") };
+  }, [interactionBoard, flight]);
 
-  const currentDice = game?.current_dice_roll ?? null;
+  const currentDice = watching ? entry!.dice_roll : (game?.current_dice_roll ?? null);
   const isDouble = Boolean(currentDice && currentDice.die_1 === currentDice.die_2);
   const defaultDiceOrder = useMemo<[number, number] | null>(() => {
     if (!currentDice) {
@@ -714,9 +641,7 @@ export default function Home() {
   }, [currentDice]);
   const effectiveDiceOrder = diceOrder ?? defaultDiceOrder;
   const activeDieValue = useMemo(() => {
-    if (!currentDice) {
-      return null;
-    }
+    if (historyFlight || !currentDice) return null;
     if (currentDice.die_1 === currentDice.die_2) {
       return currentDice.die_1;
     }
@@ -726,90 +651,78 @@ export default function Home() {
       return null;
     }
     return pendingMoves.length === 0 ? order[0] : order[1];
-  }, [currentDice, effectiveDiceOrder, pendingMoves.length]);
+  }, [historyFlight, currentDice, effectiveDiceOrder, pendingMoves.length]);
   const shouldHideNextRollDuringReview =
     awaitingReviewAck && game?.mode === "VS_COMPUTER" && game.current_turn === "BLACK";
-  const displayedDice = shouldHideNextRollDuringReview
-    ? null
-    : currentDice
-      ? {
-          die_1: (effectiveDiceOrder ?? [currentDice.die_1, currentDice.die_2])[0],
-          die_2: (effectiveDiceOrder ?? [currentDice.die_1, currentDice.die_2])[1],
-        }
-      : null;
+  const displayedDice = useMemo(
+    () =>
+      shouldHideNextRollDuringReview || !currentDice || !effectiveDiceOrder
+        ? null
+        : { die_1: effectiveDiceOrder[0], die_2: effectiveDiceOrder[1] },
+    [shouldHideNextRollDuringReview, currentDice, effectiveDiceOrder],
+  );
   const isOnlineGame = game?.mode === "ONLINE_MULTIPLAYER";
   const isOnlineMyTurn =
     !isOnlineGame || (onlinePlayerColor !== null && game.current_turn === onlinePlayerColor);
   const isComputerTurnActive =
+    !watching &&
     game?.mode === "VS_COMPUTER" &&
     game.current_turn === "BLACK" &&
     game.winner === null;
-  const isTurnLocked = isComputerTurnActive || (isOnlineGame && !isOnlineMyTurn);
+  const isTurnLocked =
+    watching ||
+    isComputerTurnActive ||
+    !isOnlineMyTurn ||
+    Boolean(game?.winner || game?.cube_offered_by);
+  const rollKey =
+    game && currentDice && !isTurnLocked
+      ? [
+          game.game_id,
+          game.score.WHITE,
+          game.score.BLACK,
+          game.turn_number,
+          game.current_turn,
+          currentDice.die_1,
+          currentDice.die_2,
+        ].join("/")
+      : null;
+  const legalReady = Boolean(rollKey && legal?.key === rollKey);
+  const legalTurns = useMemo(() => (legalReady && legal ? legal.moves : []), [legalReady, legal]);
   const canOfferDouble = Boolean(
     game &&
-      !isTurnLocked &&
-      !game.current_dice_roll &&
-      !game.cube_offered_by &&
-      (game.cube_owner === null || game.cube_owner === game.current_turn)
+    !flight &&
+    !isTurnLocked &&
+    !game.current_dice_roll &&
+    !isBusy &&
+    !awaitingReviewAck &&
+    !game.cube_offered_by &&
+    (game.cube_owner === null || game.cube_owner === game.current_turn),
   );
   const cubeOfferedToMe = Boolean(
     game &&
-      game.cube_offered_by &&
-      game.cube_offered_by !== game.current_turn &&
-      (!isOnlineGame || isOnlineMyTurn)
+    game.cube_offered_by &&
+    (!isOnlineGame || onlinePlayerColor === opponent(game.cube_offered_by)),
   );
   const canSwapDiceOrder = Boolean(
     currentDice &&
-      !isDouble &&
-      pendingMoves.length === 0 &&
-      !isTurnLocked &&
-      !awaitingReviewAck &&
-      !isBusy
+    !isDouble &&
+    pendingMoves.length === 0 &&
+    !isTurnLocked &&
+    !awaitingReviewAck &&
+    !isBusy,
   );
-  const latestTurn = game ? game.turn_history[game.turn_history.length - 1] ?? null : null;
-  const latestPlayerTurn =
-    game?.post_move_analysis?.your_move ??
-    (latestTurn && latestTurn.player === "WHITE" ? latestTurn : null);
-  const latestComputerTurn = game?.last_computer_move ?? null;
-  const highlightedPlayerMove = useMemo(
-    () => buildMoveHighlightGroups(latestPlayerTurn),
-    [latestPlayerTurn]
-  );
-  const highlightedComputerMove = useMemo(
-    () => buildMoveHighlightGroups(latestComputerTurn),
-    [latestComputerTurn]
-  );
-  const highlightedBestMove = useMemo(
-    () => buildMoveHighlightGroups(postMoveFeedback?.best_move ?? null),
-    [postMoveFeedback]
-  );
-  const highlightedYourMove = useMemo(
-    () => buildMoveHighlightGroups(postMoveFeedback?.your_move ?? null),
-    [postMoveFeedback]
-  );
+  const latestTurn = game ? (game.turn_history[game.turn_history.length - 1] ?? null) : null;
   const hasBetterPostMove = useMemo(
     () =>
       Boolean(
         postMoveFeedback &&
-          postMoveFeedback.equity_loss > 0 &&
-          !sameTurnMoveIgnoringOrder(postMoveFeedback.best_move, postMoveFeedback.your_move)
-    ),
-    [postMoveFeedback]
+        !mistakeCardDismissed &&
+        postMoveFeedback.classification !== "GOOD" &&
+        postMoveFeedback.equity_loss > 0 &&
+        !sameTurnMoveIgnoringOrder(postMoveFeedback.best_move, postMoveFeedback.your_move),
+      ),
+    [postMoveFeedback, mistakeCardDismissed],
   );
-  const recentTurnFeed = useMemo(() => {
-    if (!game) {
-      return [];
-    }
-
-    return [...game.turn_history]
-      .slice(-8)
-      .reverse()
-      .map((turn) => ({
-        player: turn.player,
-        dice: `${turn.dice_roll.die_1}-${turn.dice_roll.die_2}`,
-        move: turnMoveToLabel(turn),
-      }));
-  }, [game]);
   const selectedHistoryEntry = useMemo(() => {
     if (!game?.move_history || game.move_history.length === 0) {
       return null;
@@ -839,62 +752,19 @@ export default function Home() {
   }, [game?.move_history]);
 
   const handleSelectMistake = (index: number) => {
-    if (!game?.move_history) return;
+    if (watching || !game?.move_history) return;
     const entry = game.move_history[index];
     if (!entry?.analysis_result) return;
     setSelectedHistoryIndex(index);
     setPostMoveFeedback(entry.analysis_result);
     setMistakeCardDismissed(false);
     setArrowsVisible(true);
-    setReplayKey((k) => k + 1);
+    document.querySelector(".board-shell")?.scrollIntoView({ block: "center" });
   };
 
-  // Start a replay animation: rewind to the pre-move position, then advance
-  // the visible board state through each sub-move of the sequence so the user
-  // sees the stacks change as the ghost checker arrives at each destination.
-  const startReplay = (move: TurnMoveResponse) => {
-    cancelReplayTimers();
-    if (!game?.move_history || game.move_history.length === 0) {
-      return;
-    }
-    const entry =
-      selectedHistoryIndex !== null
-        ? game.move_history[selectedHistoryIndex]
-        : game.move_history[game.move_history.length - 1];
-    if (!entry?.board_before) return;
-
-    // Build the chain of board states: states[0] = pre-move, states[i+1] is
-    // the position after applying sub-move i of `move`. If a sub-move fails
-    // to apply (shouldn't happen for a real move, but guard anyway) we stop
-    // and reuse the last good state for the rest.
-    const states: BoardState[] = [cloneBoard(entry.board_before)];
-    for (const subMove of move.moves) {
-      const next = cloneBoard(states[states.length - 1]);
-      const ok = applyMoveToBoard(next, move.player, subMove);
-      states.push(ok ? next : states[states.length - 1]);
-    }
-
-    setReplayBoardOverride(states[0]);
-    setReplayMove(move);
-    setReplayKey((k) => k + 1);
-
-    // Pixi animation runs ~450ms per sub-move (`motion.arrowDrawMs`); update
-    // the underlying board state as each sub-move's animation completes so
-    // the destination stack grows just as the ghost checker arrives.
-    const ARROW_DRAW_MS = 450;
-    for (let i = 0; i < move.moves.length; i += 1) {
-      const target = states[i + 1];
-      const id = window.setTimeout(() => {
-        setReplayBoardOverride(target);
-      }, (i + 1) * ARROW_DRAW_MS);
-      replayTimeoutsRef.current.push(id);
-    }
-    // Tail timeout: clear the override so the board goes back to "real"
-    // post-move state (unblocks any opponent-turn or game-flow rendering).
-    const tail = window.setTimeout(() => {
-      setReplayBoardOverride(null);
-    }, move.moves.length * ARROW_DRAW_MS + 500);
-    replayTimeoutsRef.current.push(tail);
+  const startReplay = (move: TurnMoveResponse, source = selectedHistoryEntry) => {
+    if (!source || !move.moves.length || watching) return;
+    setReplay({ before: source.board_before, turn: move, id: `replay/${++replayNumber.current}` });
   };
 
   const legalTurnMoveLists = useMemo(
@@ -905,15 +775,14 @@ export default function Home() {
           to_point: move.to_point,
           from_bar: move.from_bar,
           to_borne_off: move.to_borne_off,
-        }))
+        })),
       ),
-    [legalTurns]
+    [legalTurns],
   );
 
   const compatibleLegalTurns = useMemo(
-    () =>
-      legalTurnMoveLists.filter((candidate) => isPrefix(candidate, pendingMoves)),
-    [legalTurnMoveLists, pendingMoves]
+    () => legalTurnMoveLists.filter((candidate) => isPrefix(candidate, pendingMoves)),
+    [legalTurnMoveLists, pendingMoves],
   );
 
   // The /legal-moves endpoint returns every PERMUTATION of half-moves as a
@@ -940,6 +809,8 @@ export default function Home() {
       if (!ok) continue;
       const key = boardHash(board);
       if (!seen.has(key)) seen.set(key, turn);
+      // Once two distinct outcomes exist we know the turn is not forced.
+      if (seen.size > 1) break;
     }
     const list = Array.from(seen.values());
     return { count: list.length, representative: list[0] ?? null };
@@ -961,12 +832,13 @@ export default function Home() {
     () =>
       pendingMoves.length > 0 &&
       compatibleLegalTurns.some((candidate) => candidate.length === pendingMoves.length),
-    [compatibleLegalTurns, pendingMoves.length]
+    [compatibleLegalTurns, pendingMoves.length],
   );
   const isForcedPassTurn = Boolean(
     game?.current_dice_roll &&
-      !isTurnLocked &&
-      (legalTurns.length === 0 || (pendingMoves.length === 0 && allowedNextMoves.length === 0))
+    legalReady &&
+    !isTurnLocked &&
+    (legalTurns.length === 0 || (pendingMoves.length === 0 && allowedNextMoves.length === 0)),
   );
 
   const allowedSourcePoints = useMemo(() => {
@@ -981,37 +853,24 @@ export default function Home() {
 
   const barAllowedAsSource = useMemo(
     () => allowedNextMoves.some((move) => move.from_bar),
-    [allowedNextMoves]
+    [allowedNextMoves],
   );
-  const canBearOffFromSelectedSource = useMemo(() => {
-    if (!selectedSource || selectedSource.kind !== "point") {
-      return false;
-    }
-    return allowedNextMoves.some(
-      (move) =>
-        move.from_point === selectedSource.point &&
-        !move.from_bar &&
-        move.to_borne_off
-    );
-  }, [allowedNextMoves, selectedSource]);
-  const canSelectBarAsSource =
-    !!game &&
-    !isTurnLocked &&
-    (barAllowedAsSource || selectedSource?.kind === "bar");
   const rendererBoard = useMemo(
     () =>
       adaptBoardForRenderer({
-        board: interactionBoard,
-        dice: displayedDice,
+        board: flight?.lifted ?? interactionBoard,
+        dice: playingTurn?.dice_roll ?? displayedDice,
         activeDie: activeDieValue,
         allowedSourcePoints,
         allowedNextMoves,
         selectedSource,
-        bestMove: hasBetterPostMove ? postMoveFeedback?.best_move ?? null : null,
-        yourMove: hasBetterPostMove ? postMoveFeedback?.your_move ?? null : null,
+        bestMove: hasBetterPostMove ? (postMoveFeedback?.best_move ?? null) : null,
+        yourMove: hasBetterPostMove ? (postMoveFeedback?.your_move ?? null) : null,
       }),
     [
       interactionBoard,
+      flight,
+      playingTurn,
       displayedDice,
       activeDieValue,
       allowedSourcePoints,
@@ -1019,37 +878,11 @@ export default function Home() {
       selectedSource,
       hasBetterPostMove,
       postMoveFeedback,
-    ]
+    ],
   );
 
-  useEffect(() => {
-    if (!game || !currentDice) {
-      initializedRollKeyRef.current = null;
-      return;
-    }
-
-    const rollKey = `${game.game_id}:${game.turn_number}:${game.current_turn}:${currentDice.die_1}-${currentDice.die_2}`;
-    if (initializedRollKeyRef.current === rollKey) {
-      return;
-    }
-
-    initializedRollKeyRef.current = rollKey;
-    if (currentDice.die_1 === currentDice.die_2) {
-      setDiceOrder([currentDice.die_1, currentDice.die_2]);
-      return;
-    }
-    const high = Math.max(currentDice.die_1, currentDice.die_2);
-    const low = Math.min(currentDice.die_1, currentDice.die_2);
-    setDiceOrder([high, low]);
-  }, [
-    game?.game_id,
-    game?.turn_number,
-    game?.current_turn,
-    currentDice?.die_1,
-    currentDice?.die_2,
-  ]);
-
   const resetMoveBuilder = () => {
+    setDraftFlights([]);
     setSelectedSource(null);
     setPendingMoves([]);
   };
@@ -1060,6 +893,32 @@ export default function Home() {
     setOnlinePlayerColor(null);
     setIsWaitingForOnlineOpponent(false);
     setJoinCodeInput("");
+  };
+
+  const handleResume = async () => {
+    if (!resume || isBusy) return;
+    setIsBusy(true);
+    setError(null);
+    try {
+      const restored = await apiRequest<GameStateResponse>(`/games/${resume.gameId}`);
+      if (
+        restored.game_id !== resume.gameId ||
+        (restored.mode === "ONLINE_MULTIPLAYER") !== !!resume.online
+      ) {
+        throw new Error("Couldn’t restore this match.");
+      }
+      if (resume.online) {
+        setOnlinePlayerId(resume.online.playerId);
+        setOnlinePlayerColor(resume.online.color);
+        setOnlineLobbyCode(resume.online.lobbyCode);
+      }
+      setGame(restored);
+    } catch (caught) {
+      setResume(savedMatch.load());
+      setError(caught instanceof Error ? caught.message : "Couldn’t restore this match.");
+    } finally {
+      setIsBusy(false);
+    }
   };
 
   const handleSwapDiceOrder = () => {
@@ -1079,36 +938,43 @@ export default function Home() {
     setLegalMoveHints([]);
   };
 
-  const refreshLegalMoves = async (gameToInspect: GameStateResponse | null) => {
-    const onlineNotMyTurn =
-      gameToInspect?.mode === "ONLINE_MULTIPLAYER" &&
-      onlinePlayerColor !== null &&
-      gameToInspect.current_turn !== onlinePlayerColor;
-    if (
-      !gameToInspect ||
-      !gameToInspect.current_dice_roll ||
-      gameToInspect.winner ||
-      (gameToInspect.mode === "VS_COMPUTER" && gameToInspect.current_turn === "BLACK") ||
-      onlineNotMyTurn
-    ) {
-      setLegalTurns([]);
-      return;
-    }
+  // One lookup per playable roll, even when HTTP and WebSocket both report it.
+  // Only a successful response can trigger automatic play or a forced pass.
+  useEffect(() => {
+    setLegal(null);
+    setLegalFailed(false);
+    if (!rollKey || !game || !currentDice) return;
+    let cancelled = false;
+    const player = game.current_turn;
+    void apiRequest<LegalMovesResponse>(`/games/${game.game_id}/legal-moves?compact=true`)
+      .then((result) => {
+        if (cancelled) return;
+        const moves =
+          "sequences" in result
+            ? result.sequences.map((sequence) => ({
+                player,
+                dice_roll: currentDice,
+                moves: sequence.map(([from_point, to_point]) => ({
+                  player,
+                  from_point,
+                  to_point,
+                  from_bar: from_point === null,
+                  to_borne_off: to_point === null,
+                })),
+              }))
+            : result.moves;
+        if (!Array.isArray(moves)) throw new Error("Invalid move list");
+        setLegal({ key: rollKey, moves });
+      })
+      .catch(() => {
+        if (!cancelled) setLegalFailed(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [rollKey, retry]);
 
-    try {
-      const legal = await apiRequest<LegalMovesResponse>(
-        `/games/${gameToInspect.game_id}/legal-moves`
-      );
-      setLegalTurns(legal.moves);
-    } catch {
-      setLegalTurns([]);
-    }
-  };
-
-  const handleCreateGame = async (
-    mode: GameMode,
-    requestedDifficulty?: ComputerDifficulty
-  ) => {
+  const handleCreateGame = async (mode: GameMode, requestedDifficulty?: ComputerDifficulty) => {
     setIsBusy(true);
     setError(null);
     setLegalMoveHints([]);
@@ -1136,8 +1002,8 @@ export default function Home() {
         method: "POST",
         body: JSON.stringify(payload),
       });
+      savedMatch.save({ gameId: created.game_id });
       setGame(created);
-      await refreshLegalMoves(created);
     } catch (caught) {
       const message = caught instanceof Error ? caught.message : "Could not create game.";
       setError(message);
@@ -1204,9 +1070,12 @@ export default function Home() {
       const joined = await apiRequest<JoinLobbyResponse>(`/lobbies/${code}/join`, {
         method: "POST",
         body: JSON.stringify(
-          onlinePlayerId && onlineLobbyCode === code ? { player_id: onlinePlayerId } : {}
+          onlinePlayerId && onlineLobbyCode === code ? { player_id: onlinePlayerId } : {},
         ),
       });
+      // Save the assigned seat before the next request. A disconnect here
+      // must not leave the guest unable to rejoin a now-full lobby.
+      savedMatch.save(onlineMatch(joined));
       const joinedGame = await apiRequest<GameStateResponse>(`/games/${joined.game_id}`);
       setGame(joinedGame);
       setOnlineLobbyCode(joined.lobby_code);
@@ -1214,8 +1083,8 @@ export default function Home() {
       setOnlinePlayerColor(joined.player_color);
       setIsWaitingForOnlineOpponent(false);
       setJoinCodeInput(joined.lobby_code);
-      await refreshLegalMoves(joinedGame);
     } catch (caught) {
+      setResume(savedMatch.load());
       const message = caught instanceof Error ? caught.message : "Could not join online game.";
       setError(message);
     } finally {
@@ -1224,6 +1093,7 @@ export default function Home() {
   };
 
   const handleRollDice = async () => {
+    if (rollPending.current || isBusy || flight || currentDice) return;
     if (!game) {
       setError("Create a game first.");
       return;
@@ -1232,7 +1102,7 @@ export default function Home() {
       setError(
         isOnlineGame
           ? "Wait for your turn in online game."
-          : "Wait for the computer turn to finish."
+          : "Wait for the computer turn to finish.",
       );
       return;
     }
@@ -1250,37 +1120,40 @@ export default function Home() {
     setAwaitingReviewAck(false);
     resetMoveBuilder();
 
+    rollPending.current = true;
+    setRolling(true);
     try {
       const rollPath =
         game.mode === "ONLINE_MULTIPLAYER"
           ? `/games/${game.game_id}/roll?player_id=${encodeURIComponent(onlinePlayerId ?? "")}`
           : `/games/${game.game_id}/roll`;
       try {
-        await apiRequest(rollPath, { method: "POST" });
+        const roll = await apiRequest<{ dice_roll: DiceRoll; player: PlayerColor }>(rollPath, {
+          method: "POST",
+        });
+        setGame((previous) =>
+          previous?.game_id === game.game_id &&
+          previous.turn_number === game.turn_number &&
+          previous.current_turn === roll.player &&
+          !previous.current_dice_roll
+            ? { ...previous, current_dice_roll: roll.dice_roll, post_move_analysis: null }
+            : previous,
+        );
       } catch (rollErr) {
-        // If the backend already has dice for this turn (race on game create),
-        // fall through and just refresh state so the UI catches up.
-        const msg = rollErr instanceof Error ? rollErr.message : "";
-        if (!/already.*rolled/i.test(msg)) {
-          throw rollErr;
-        }
+        if (!(rollErr instanceof Error && /already.*rolled/i.test(rollErr.message))) throw rollErr;
+        setGame(await apiRequest<GameStateResponse>(`/games/${game.game_id}`));
       }
-      const nextGame = await apiRequest<GameStateResponse>(`/games/${game.game_id}`);
-      setGame(nextGame);
-      if (nextGame.current_dice_roll) {
-        setDiceOrder([nextGame.current_dice_roll.die_1, nextGame.current_dice_roll.die_2]);
-      } else {
-        setDiceOrder(null);
-      }
-      await refreshLegalMoves(nextGame);
     } catch (caught) {
       const message = caught instanceof Error ? caught.message : "Could not roll dice.";
       setError(message);
     } finally {
+      rollPending.current = false;
+      setRolling(false);
       setIsBusy(false);
     }
   };
 
+  const participant = isOnlineGame ? `?player_id=${encodeURIComponent(onlinePlayerId ?? "")}` : "";
   const handleOfferDouble = async () => {
     if (!game) {
       return;
@@ -1288,7 +1161,7 @@ export default function Home() {
     setIsBusy(true);
     setError(null);
     try {
-      const path = `/games/${game.game_id}/cube/offer`;
+      const path = `/games/${game.game_id}/cube/offer${participant}`;
       const updated = await apiRequest<GameStateResponse>(path, {
         method: "POST",
         body: JSON.stringify({ player: game.current_turn }),
@@ -1302,39 +1175,24 @@ export default function Home() {
   };
 
   const handleRespondDouble = async (action: "accept" | "reject") => {
-    if (!game) {
-      return;
-    }
+    if (!game?.cube_offered_by) return;
     setIsBusy(true);
     setError(null);
     try {
-      const updated = await apiRequest<GameStateResponse>(`/games/${game.game_id}/cube/respond`, {
-        method: "POST",
-        body: JSON.stringify({ player: game.current_turn, action }),
-      });
+      const updated = await apiRequest<GameStateResponse>(
+        `/games/${game.game_id}/cube/respond${participant}`,
+        {
+          method: "POST",
+          body: JSON.stringify({ player: opponent(game.cube_offered_by), action }),
+        },
+      );
       setGame(updated);
-      await refreshLegalMoves(updated);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Could not respond to cube.");
     } finally {
       setIsBusy(false);
     }
   };
-
-  useEffect(() => {
-    if (!currentDice) {
-      setDiceOrder(null);
-      return;
-    }
-    if (currentDice.die_1 === currentDice.die_2) {
-      setDiceOrder([currentDice.die_1, currentDice.die_2]);
-      return;
-    }
-    setDiceOrder([
-      Math.max(currentDice.die_1, currentDice.die_2),
-      Math.min(currentDice.die_1, currentDice.die_2),
-    ]);
-  }, [currentDice?.die_1, currentDice?.die_2, game?.game_id]);
 
   useEffect(() => {
     if (!game?.move_history || game.move_history.length === 0) {
@@ -1344,7 +1202,7 @@ export default function Home() {
     setSelectedHistoryIndex(game.move_history.length - 1);
   }, [game?.game_id, game?.move_history?.length]);
 
-  const queueNextMove = (nextMove: SingleCheckerMovePayload) => {
+  const queueNextMove = (nextMove: SingleCheckerMovePayload, dragged = false) => {
     if (!game || !interactionBoard) {
       return false;
     }
@@ -1353,20 +1211,25 @@ export default function Home() {
       return false;
     }
 
-    const previewBoard = cloneBoard(interactionBoard);
-    if (!applyMoveToBoard(previewBoard, game.current_turn, nextMove)) {
-      return false;
+    const [nextFlight] = planTurn(interactionBoard, {
+      player: game.current_turn,
+      moves: [nextMove],
+    });
+    if (!nextFlight) return false;
+    if (!dragged) {
+      setDraftFlights((queue) => [...queue, { ...nextFlight, queuedByTap: queue.length > 0 }]);
     }
 
     setError(null);
     setLegalMoveHints([]);
+    wasAutoPlayedRef.current = false;
     setPendingMoves((previous) => [...previous, nextMove]);
     setSelectedSource(null);
     return true;
   };
 
   const tryAutoMoveFromSource = (
-    source: SourceSelection
+    source: SourceSelection,
   ): { applied: boolean; errorMessage: string | null } => {
     if (!game || !interactionBoard) {
       return { applied: false, errorMessage: null };
@@ -1416,12 +1279,16 @@ export default function Home() {
       setError(
         isOnlineGame
           ? "Wait for your turn in online game."
-          : "Wait for the computer turn to finish."
+          : "Wait for the computer turn to finish.",
       );
       return;
     }
     if (!allowedSourcePoints.has(pointNumber)) {
-      setError("That point is not a legal source for the current dice and draft.");
+      setError(
+        barAllowedAsSource
+          ? "Move a checker off the bar first."
+          : "Choose a highlighted checker or use the move list.",
+      );
       return;
     }
 
@@ -1450,7 +1317,7 @@ export default function Home() {
       setError(
         isOnlineGame
           ? "Wait for your turn in online game."
-          : "Wait for the computer turn to finish."
+          : "Wait for the computer turn to finish.",
       );
       return;
     }
@@ -1532,7 +1399,7 @@ export default function Home() {
       setError(
         isOnlineGame
           ? "Wait for your turn in online game."
-          : "Wait for the computer turn to finish."
+          : "Wait for the computer turn to finish.",
       );
       return;
     }
@@ -1569,16 +1436,20 @@ export default function Home() {
       });
 
       setGame(updated);
-      await refreshLegalMoves(updated);
       setAnalysis(null);
-      const analysis = updated.post_move_analysis ?? null;
+      const analysis =
+        game.mode === "VS_COMPUTER" && !pauseReview ? null : (updated.post_move_analysis ?? null);
       setPostMoveFeedback(analysis);
       const isCorrectMove = Boolean(
         analysis &&
-          (sameTurnMoveIgnoringOrder(analysis.best_move, analysis.your_move) ||
-            analysis.equity_loss <= 1e-9)
+        (sameTurnMoveIgnoringOrder(analysis.best_move, analysis.your_move) ||
+          analysis.equity_loss <= 1e-9),
       );
-      setAwaitingReviewAck(Boolean(analysis) && !isCorrectMove);
+      setAwaitingReviewAck(
+        Boolean(
+          analysis && analysis.classification !== "GOOD" && !isCorrectMove && !updated.winner,
+        ),
+      );
       resetMoveBuilder();
     } catch (caught) {
       const message = caught instanceof Error ? caught.message : "Could not submit move.";
@@ -1613,8 +1484,8 @@ export default function Home() {
       window.clearTimeout(autoActionRef.current);
       autoActionRef.current = null;
     }
-    if (!game || isBusy || isTurnLocked || awaitingReviewAck) return;
-    if (!game.current_dice_roll) return;
+    if (!game || flight || isBusy || isTurnLocked || awaitingReviewAck) return;
+    if (!game.current_dice_roll || !legalReady || error || hasBetterPostMove) return;
     if (pendingMoves.length > 0) return;
     if (game.winner) return;
 
@@ -1645,21 +1516,26 @@ export default function Home() {
       // multiple permutations of the same plays, common with bar-entries
       // and bear-offs). Pick any representative sequence and fill it.
       const onlyTurn = uniqueLegalOutcomes.representative;
-      wasAutoPlayedRef.current = true;
       autoActionRef.current = window.setTimeout(() => {
         autoActionRef.current = null;
+        wasAutoPlayedRef.current = true;
+        setDraftFlights(planTurn(game.board_state, onlyTurn));
         setPendingMoves(
           onlyTurn.moves.map((m) => ({
             from_point: m.from_point,
             to_point: m.to_point,
             from_bar: m.from_bar,
             to_borne_off: m.to_borne_off,
-          }))
+          })),
         );
       }, 350);
     }
   }, [
+    flight,
     legalTurns,
+    legalReady,
+    error,
+    hasBetterPostMove,
     uniqueLegalOutcomes,
     game,
     isBusy,
@@ -1672,13 +1548,14 @@ export default function Home() {
   // submit it. Gated on `wasAutoPlayedRef` so a draft the user built
   // themselves never auto-submits — they tap DONE manually.
   useEffect(() => {
-    if (isBusy || isTurnLocked || awaitingReviewAck) return;
+    if (flight || isBusy || isTurnLocked || awaitingReviewAck || error) return;
     if (pendingMoves.length === 0) return;
     if (!isDraftComplete) return;
     if (!wasAutoPlayedRef.current) return;
     if (uniqueLegalOutcomes.count !== 1) return;
     void handleSubmitMove();
   }, [
+    flight,
     pendingMoves,
     isDraftComplete,
     uniqueLegalOutcomes.count,
@@ -1703,7 +1580,7 @@ export default function Home() {
       setAnalysisError(
         isOnlineGame
           ? "Wait for your turn in online game."
-          : "Wait for the computer turn to finish."
+          : "Wait for the computer turn to finish.",
       );
       return;
     }
@@ -1722,9 +1599,9 @@ export default function Home() {
         body: JSON.stringify({}),
       });
       setAnalysis(result);
+      setArrowsVisible(true);
     } catch (caught) {
-      const message =
-        caught instanceof Error ? caught.message : "Could not analyze this position.";
+      const message = caught instanceof Error ? caught.message : "Could not analyze this position.";
       setAnalysisError(message);
     } finally {
       setIsBusy(false);
@@ -1737,31 +1614,34 @@ export default function Home() {
     }
 
     let cancelled = false;
+    let polling = false;
     const interval = window.setInterval(async () => {
+      if (polling) return;
+      polling = true;
       try {
         const status = await apiRequest<LobbyStatusResponse>(`/lobbies/${onlineLobbyCode}`);
+        if (!cancelled) setError(null);
         if (cancelled || !status.game_id) {
           return;
         }
 
-        const joinResult = await apiRequest<JoinLobbyResponse>(
-          `/lobbies/${onlineLobbyCode}/join`,
-          {
-            method: "POST",
-            body: JSON.stringify({ player_id: onlinePlayerId }),
-          }
-        );
+        const joinResult = await apiRequest<JoinLobbyResponse>(`/lobbies/${onlineLobbyCode}/join`, {
+          method: "POST",
+          body: JSON.stringify({ player_id: onlinePlayerId }),
+        });
         const joinedGame = await apiRequest<GameStateResponse>(`/games/${joinResult.game_id}`);
         if (cancelled) {
           return;
         }
+        savedMatch.save(onlineMatch(joinResult));
         setGame(joinedGame);
         setOnlinePlayerId(joinResult.player_id);
         setOnlinePlayerColor(joinResult.player_color);
         setIsWaitingForOnlineOpponent(false);
-        await refreshLegalMoves(joinedGame);
       } catch {
-        // Lobby polling is best-effort; explicit user actions surface errors.
+        if (!cancelled) setError("Couldn’t check the lobby. Retrying…");
+      } finally {
+        polling = false;
       }
     }, 1000);
 
@@ -1772,30 +1652,29 @@ export default function Home() {
   }, [game, isWaitingForOnlineOpponent, onlineLobbyCode, onlinePlayerId]);
 
   useEffect(() => {
-    if (!game || game.mode !== "ONLINE_MULTIPLAYER") {
+    if (!game || game.mode !== "ONLINE_MULTIPLAYER" || game.winner) {
       return;
     }
 
-    const socket = new WebSocket(`${WS_BASE_URL}/ws/games/${game.game_id}`);
-    socket.onmessage = (event) => {
+    const gameId = game.game_id;
+    let socket: WebSocket | null = null;
+    let timer: number | undefined;
+    let delay = 1000;
+    const receive = (event: MessageEvent) => {
       try {
         const payload = JSON.parse(event.data) as { type?: string; game?: GameStateResponse };
-        if (payload.type === "game_state" && payload.game) {
+        if (payload.type === "game_state" && payload.game?.game_id === gameId) {
+          delay = 1000;
           const updated = payload.game;
           setGame(updated);
-          // Keep legalTurns in sync with WS-delivered state so the
-          // auto-pass / auto-forced-move effect has correct data when it's
-          // our turn online (without this, legalTurns stays stale from the
-          // last refresh and auto-pass never fires after the opponent moves).
-          void refreshLegalMoves(updated);
           // Only show the post-move analysis to the player who actually made
           // the move. The opponent shouldn't see the popup or be blocked by
           // an awaitingReviewAck that was meant for someone else.
           const analysis = updated.post_move_analysis ?? null;
           const analysisIsForLocalPlayer = Boolean(
             analysis &&
-              onlinePlayerColor !== null &&
-              analysis.your_move?.player === onlinePlayerColor
+            onlinePlayerColor !== null &&
+            analysis.your_move?.player === onlinePlayerColor,
           );
           if (analysisIsForLocalPlayer) {
             setPostMoveFeedback(analysis);
@@ -1809,10 +1688,47 @@ export default function Home() {
       }
     };
 
-    return () => {
+    // The server sends the current position on every connection, including
+    // after a phone wakes up or switches between Wi-Fi and mobile data.
+    const disconnect = () => {
+      window.clearTimeout(timer);
+      if (!socket) return;
+      socket.onclose = null;
+      socket.onmessage = null;
       socket.close();
+      socket = null;
     };
-  }, [game?.game_id, game?.mode, onlinePlayerColor]);
+    const connect = () => {
+      if (document.hidden || !navigator.onLine) {
+        disconnect();
+        return;
+      }
+      if (socket) return;
+      window.clearTimeout(timer);
+      socket = new WebSocket(`${WS_BASE_URL}/ws/games/${gameId}`);
+      socket.onmessage = receive;
+      socket.onclose = (event) => {
+        socket = null;
+        if (event.code === 4404) {
+          savedMatch.forget(gameId);
+          setError(MATCH_UNAVAILABLE);
+          return;
+        }
+        timer = window.setTimeout(connect, delay);
+        delay = Math.min(delay * 2, 30000);
+      };
+    };
+    connect();
+    window.addEventListener("online", connect);
+    window.addEventListener("offline", disconnect);
+    document.addEventListener("visibilitychange", connect);
+    return () => {
+      window.removeEventListener("online", connect);
+      window.removeEventListener("offline", disconnect);
+      document.removeEventListener("visibilitychange", connect);
+      disconnect();
+    };
+  }, [game?.game_id, game?.mode, game?.winner, onlinePlayerColor]);
 
   // Set to true when the computer-step polling has bailed out after too
   // many consecutive failures. The polling effect refuses to run while this
@@ -1839,153 +1755,63 @@ export default function Home() {
 
     let cancelled = false;
     let consecutiveFailures = 0;
-    // The polling loop retries naturally every 450ms. Tolerate transient
-    // blips quietly, surface a "still retrying" toast for sustained
-    // failures, and finally GIVE UP after ~13s so the user isn't stuck
-    // in an infinite-spin loop when ngrok / the backend is gone.
-    const FAILURE_TOLERANCE = 3;
-    const FAILURE_GIVE_UP = 30; // ~13.5 s @ 450 ms tick
-
+    let timer: number;
+    const FAILURE_TOLERANCE = 2;
+    const FAILURE_GIVE_UP = 6;
     const tick = async () => {
       try {
         const updated = await apiRequest<GameStateResponse>(
           `/games/${game.game_id}/computer/step`,
-          { method: "POST" }
+          { method: "POST" },
         );
         if (!cancelled) {
           consecutiveFailures = 0;
           setGame(updated);
-          if (updated.current_turn !== "BLACK") {
-            await refreshLegalMoves(updated);
-          }
           setError(null);
         }
       } catch (caught) {
         if (cancelled) return;
         consecutiveFailures += 1;
         const baseMessage =
-          caught instanceof Error
-            ? caught.message
-            : "Computer turn failed to progress.";
+          caught instanceof Error ? caught.message : "Computer turn failed to progress.";
         if (consecutiveFailures >= FAILURE_GIVE_UP) {
           // Give up — stop the loop and let the user retry on demand.
           cancelled = true;
-          window.clearInterval(interval);
+          window.clearTimeout(timer);
           setComputerStepFailed(true);
           setError(
-            `Computer is unreachable. ${baseMessage} Tap Retry once your connection / backend is back.`
+            `Computer is unreachable. ${baseMessage} Tap Retry once your connection / backend is back.`,
           );
         } else if (consecutiveFailures >= FAILURE_TOLERANCE) {
           setError(
-            `Computer move stalled (${consecutiveFailures} retries). ${baseMessage} Still retrying…`
+            `Computer move stalled (${consecutiveFailures} retries). ${baseMessage} Still retrying…`,
           );
         }
       }
+      // Wait for the response before scheduling another step. A slow
+      // analysis must never leave overlapping writes to the same game.
+      if (!cancelled) timer = window.setTimeout(tick, consecutiveFailures ? 1200 : 410);
     };
     void tick();
-    const interval = window.setInterval(() => {
-      void tick();
-    }, 450);
-
     return () => {
       cancelled = true;
-      window.clearInterval(interval);
+      window.clearTimeout(timer);
     };
   }, [game?.game_id, isComputerTurnActive, awaitingReviewAck, computerStepFailed]);
-
-  useEffect(() => {
-    if (!game || game.mode !== "VS_COMPUTER" || awaitingReviewAck || game.winner) {
-      return;
-    }
-    // Self-heal: if computer should be active but appears idle, force a step tick.
-    if (game.current_turn === "BLACK" && game.computer_turn_phase === "IDLE") {
-      let cancelled = false;
-      const kick = async () => {
-        try {
-          const updated = await apiRequest<GameStateResponse>(
-            `/games/${game.game_id}/computer/step`,
-            { method: "POST" }
-          );
-          if (!cancelled) {
-            setGame(updated);
-          }
-        } catch {
-          // Best-effort recovery only.
-        }
-      };
-      void kick();
-      return () => {
-        cancelled = true;
-      };
-    }
-  }, [
-    game?.game_id,
-    game?.mode,
-    game?.current_turn,
-    game?.computer_turn_phase,
-    game?.winner,
-    awaitingReviewAck,
-  ]);
-
-  useEffect(() => {
-    void refreshLegalMoves(game);
-  }, [
-    game?.game_id,
-    game?.current_dice_roll?.die_1,
-    game?.current_dice_roll?.die_2,
-    game?.current_turn,
-    onlinePlayerColor,
-  ]);
 
   useEffect(() => {
     resetMoveBuilder();
     setDiceOrder(null);
     setError(null);
     setLegalMoveHints([]);
-  }, [game?.game_id, game?.turn_number, game?.current_turn]);
-
-  useEffect(() => {
-    const previous = previousGameRef.current;
-    if (!game) {
-      previousGameRef.current = null;
-      setRecentlyMovedPoints(new Set());
-      setIsDiceRollingVisual(false);
-      return;
-    }
-
-    if (previous && previous.game_id === game.game_id) {
-      const prevDice = previous.current_dice_roll;
-      const nextDice = game.current_dice_roll;
-      const diceChanged =
-        (prevDice?.die_1 ?? null) !== (nextDice?.die_1 ?? null) ||
-        (prevDice?.die_2 ?? null) !== (nextDice?.die_2 ?? null);
-      if (diceChanged && nextDice) {
-        setIsDiceRollingVisual(true);
-        window.setTimeout(() => setIsDiceRollingVisual(false), 520);
-      }
-
-      const changed = new Set<number>();
-      for (let i = 0; i < 24; i += 1) {
-        const before = previous.board_state.points[i];
-        const after = game.board_state.points[i];
-        if (before.owner !== after.owner || before.checker_count !== after.checker_count) {
-          changed.add(i + 1);
-        }
-      }
-      if (changed.size > 0) {
-        setRecentlyMovedPoints(changed);
-        window.setTimeout(() => setRecentlyMovedPoints(new Set()), 680);
-      }
-    }
-
-    previousGameRef.current = game;
-  }, [game]);
+  }, [game?.game_id, game?.turn_number, game?.current_turn, game?.score.WHITE, game?.score.BLACK]);
 
   const handleUndoDraftMove = () => {
-    if (isBusy || isTurnLocked) {
-      return;
-    }
-    if (pendingMoves.length > 0) {
+    if (!canUndo) return;
+    const last = draftSteps.at(-1);
+    if (last) {
+      setDraftFlights((queue) => [...queue, { ...last, reverse: true }]);
+      setSelectedSource(null);
       setPendingMoves((previous) => previous.slice(0, -1));
       setError(null);
       setLegalMoveHints([]);
@@ -2000,1026 +1826,668 @@ export default function Home() {
     }
   };
 
-  const renderPoint = (pointNumber: number, orientation: "up" | "down", indexInRow: number) => {
-    const point = interactionBoard?.points[pointNumber - 1] ?? {
-      owner: null,
-      checker_count: 0,
-    };
+  // The engine returns one order per final position. Match by board so a
+  // hint after a partial move also works when the player used the other die.
+  const hint = useMemo(() => {
+    if (!game || !analysis || !legalReady || isDraftComplete) return null;
+    const rank = new Map(analysis.candidates.map((c, i) => [boardHash(c.resulting_board), i]));
+    let best = Infinity;
+    let choice: TurnMoveResponse | null = null;
+    for (const turn of legalTurns) {
+      if (!isPrefix(turn.moves, pendingMoves)) continue;
+      const board = cloneBoard(game.board_state);
+      for (const move of turn.moves) applyMoveToBoard(board, turn.player, move);
+      const index = rank.get(boardHash(board));
+      if (index !== undefined && index < best) {
+        best = index;
+        choice = { ...turn, moves: turn.moves.slice(pendingMoves.length) };
+        if (best === 0) break;
+      }
+    }
+    return choice;
+  }, [analysis, game, legalReady, legalTurns, pendingMoves, isDraftComplete]);
 
-    const isSelected =
-      selectedSource?.kind === "point" && selectedSource.point === pointNumber;
-    const visibleCheckerCount = Math.min(point.checker_count, 5);
-    const checkerOverflow = point.checker_count > 5 ? point.checker_count - 5 : 0;
-    const canSelectAsSource =
-      !selectedSource &&
-      !!game &&
-      !isTurnLocked &&
-      allowedSourcePoints.has(pointNumber);
-    const disablePointClick =
-      !game || isTurnLocked || (!selectedSource && !canSelectAsSource);
-
-    const isBestSource =
-      hasBetterPostMove && highlightedBestMove.sourcePoints.has(pointNumber);
-    const isBestDestination =
-      hasBetterPostMove && highlightedBestMove.destinationPoints.has(pointNumber);
-    const isYourSource =
-      hasBetterPostMove && highlightedYourMove.sourcePoints.has(pointNumber);
-    const isYourDestination =
-      hasBetterPostMove && highlightedYourMove.destinationPoints.has(pointNumber);
-
-    const pointClassNames = [
-      "point",
-      `point-orientation-${orientation}`,
-      (indexInRow % 2 === 0) !== (orientation === "up") ? "point-alt-a" : "point-alt-b",
-      point.owner ? `point-owner-${point.owner.toLowerCase()}` : "",
-      isSelected ? "point-selected" : "",
-      canSelectAsSource ? "point-source-allowed" : "point-source-blocked",
-      highlightedPlayerMove.sourcePoints.has(pointNumber) ||
-      highlightedPlayerMove.destinationPoints.has(pointNumber)
-        ? "point-player-last-move"
-        : "",
-      highlightedComputerMove.sourcePoints.has(pointNumber) ||
-      highlightedComputerMove.destinationPoints.has(pointNumber)
-        ? "point-computer-last-move"
-        : "",
-      recentlyMovedPoints.has(pointNumber) ? "point-recently-moved" : "",
-    ]
-      .filter(Boolean)
-      .join(" ");
-
-    return (
-      <button
-        key={pointNumber}
-        type="button"
-        className={pointClassNames}
-        disabled={disablePointClick}
-        onClick={() => {
-          if (!game) {
-            return;
-          }
-
-          if (selectedSource) {
-            addDestinationPoint(pointNumber);
-            return;
-          }
-
-          selectPointAsSource(pointNumber);
-        }}
-      >
-        <span className="point-number">P{pointNumber}</span>
-        <div className="point-triangle" />
-        {isBestSource ? (
-          <span
-            className="point-review-marker point-review-marker-best-source"
-            title="Best move: source"
-          />
-        ) : null}
-        {isBestDestination ? (
-          <span
-            className="point-review-marker point-review-marker-best-destination"
-            title="Best move: destination"
-          />
-        ) : null}
-        {isYourSource ? (
-          <span
-            className="point-review-marker point-review-marker-your-source"
-            title="Your move: source"
-          />
-        ) : null}
-        {isYourDestination ? (
-          <span
-            className="point-review-marker point-review-marker-your-destination"
-            title="Your move: destination"
-          />
-        ) : null}
-        <div className="checker-stack">
-          {Array.from({ length: visibleCheckerCount }, (_, index) => (
-            <span
-              key={`${pointNumber}-${index}`}
-              className={`checker ${point.owner ? `checker-${point.owner.toLowerCase()}` : ""}`}
-            />
-          ))}
-          {checkerOverflow > 0 ? (
-            <span className="checker-overflow">+{checkerOverflow}</span>
-          ) : null}
-        </div>
-      </button>
+  const hintReason = useMemo(() => {
+    if (!hint || !interactionBoard) return null;
+    const board = cloneBoard(interactionBoard);
+    const other = opponent(hint.player);
+    for (const step of hint.moves) applyMoveToBoard(board, hint.player, step);
+    if (board.bar_counts[other] > interactionBoard.bar_counts[other]) {
+      return "This sends a checker to the bar. Your opponent must bring it back before moving another checker.";
+    }
+    const made = board.points.findIndex(
+      (point, i) =>
+        point.owner === hint.player &&
+        point.checker_count >= 2 &&
+        interactionBoard.points[i].checker_count < 2,
     );
+    if (made >= 0)
+      return `Two checkers secure point ${made + 1}, blocking your opponent from landing there.`;
+    if (hint.moves.some((m) => m.to_borne_off))
+      return "This takes checkers off the board, bringing you closer to finishing.";
+    if (hint.moves.some((m) => m.from_bar))
+      return "Getting off the bar unlocks your other checkers.";
+    return null;
+  }, [hint, interactionBoard]);
+
+  const canTap =
+    !isTurnLocked && !isBusy && !awaitingReviewAck && !historyFlight && !hasBetterPostMove;
+  const canAct = canTap && !flight;
+  const canRoll = !!game && canAct && !currentDice;
+  const activePlayer = watching ? entry!.player : game?.current_turn;
+  useEffect(() => {
+    if (!canRoll) return;
+    const rollOnSpace = (event: KeyboardEvent) => {
+      if (
+        event.code !== "Space" ||
+        event.repeat ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        guide.current?.open ||
+        (event.target !== document.body && event.target !== document.documentElement)
+      )
+        return;
+      event.preventDefault();
+      void handleRollDice();
+    };
+    window.addEventListener("keydown", rollOnSpace);
+    return () => window.removeEventListener("keydown", rollOnSpace);
+  });
+
+  const canSubmit = canAct && legalReady && (isDraftComplete || isForcedPassTurn);
+  const canUndo =
+    canTap && (!flight || flight.reverse === true) && Boolean(draftSteps.length || selectedSource);
+  const canHint =
+    canAct && legalReady && !isDraftComplete && !isForcedPassTurn && game?.mode === "VS_COMPUTER";
+  const leave = () => {
+    if (
+      isBusy ||
+      (game && !game.winner && !window.confirm("Leave this match and return to setup?"))
+    )
+      return;
+    if (game) savedMatch.forget(game.game_id);
+    setGame(null);
+    setReplay(null);
+    setPostMoveFeedback(null);
+    setAnalysis(null);
+    setAnalysisError(null);
+    setAwaitingReviewAck(false);
+    resetMoveBuilder();
+    resetOnlineSession();
+    setError(null);
+  };
+  const closeReview = () => {
+    setAwaitingReviewAck(false);
+    setMistakeCardDismissed(true);
+    setReplay(null);
+    setArrowsVisible(true);
+    setError(null);
+  };
+  const playStep = (move: SingleCheckerMovePayload, dragged = false) => {
+    if (!canTap || !game || !effectiveDiceOrder) return;
+    if (!queueNextMove(move, dragged) || !canSwapDiceOrder) return;
+    const source: SourceSelection = move.from_bar
+      ? { kind: "bar" }
+      : { kind: "point", point: move.from_point! };
+    if (
+      !sameMove(move, computeAutoMoveFromSource(game.current_turn, source, effectiveDiceOrder[0]))
+    ) {
+      setDiceOrder([effectiveDiceOrder[1], effectiveDiceOrder[0]]);
+    }
+  };
+  const playerName = (color: PlayerColor) => {
+    if (game?.mode === "VS_COMPUTER") return color === "WHITE" ? "You" : "Computer";
+    if (isOnlineGame) return color === onlinePlayerColor ? "You" : "Opponent";
+    return color === "WHITE" ? "White" : "Black";
   };
 
   return (
-    <main className={`page mobile-tab-${mobileTab}`}>
-      <RotatePrompt />
-      <header className="header section-play section-settings">
-        <h1>Backgammon</h1>
-        <div className="button-row">
-          <button type="button" onClick={handleNewLocalGame} disabled={isBusy}>
-            New Local Game
+    <main className={game ? "page playing" : "page"}>
+      <header className="mast">
+        <div className="brand">
+          <svg viewBox="0 0 36 36" width="36" height="36" aria-hidden>
+            <rect x="1" y="1" width="34" height="34" rx="8" fill="#e6bd79" />
+            <path d="M6 6h7L9.5 26zM15 30h7l-3.5-20zM24 6h7l-3.5 20z" fill="#123531" />
+          </svg>
+          Tolleh <span>Backgammon</span>
+        </div>
+        <div className="row">
+          <button className="quiet" onClick={() => guide.current?.showModal()}>
+            How to play
           </button>
-          <label className="control-inline">
-            <span>Match Length</span>
-            <select
-              value={matchLength}
-              onChange={(event) => setMatchLength(Number(event.target.value) as 1 | 3 | 5 | 7 | 9)}
-              disabled={isBusy}
-            >
-              <option value={1}>1</option>
-              <option value={3}>3</option>
-              <option value={5}>5</option>
-              <option value={7}>7</option>
-              <option value={9}>9</option>
-            </select>
-          </label>
-          <label className="control-inline">
-            <span>Computer Difficulty</span>
-            <select
-              value={computerDifficulty}
-              onChange={(event) =>
-                setComputerDifficulty(event.target.value as ComputerDifficulty)
-              }
-              disabled={isBusy}
-            >
-              <option value="BEGINNER">Beginner</option>
-              <option value="INTERMEDIATE">Intermediate</option>
-              <option value="ADVANCED">Advanced</option>
-              <option value="EXPERT">Expert</option>
-            </select>
-          </label>
-          <button type="button" onClick={handleNewVsComputerGame} disabled={isBusy}>
-            New VS Computer Game
-          </button>
-          <button type="button" onClick={handleCreateOnlineLobby} disabled={isBusy}>
-            Create Online Game
-          </button>
-          <label className="control-inline">
-            <span>Join Game Code</span>
-            <input
-              value={joinCodeInput}
-              onChange={(event) => setJoinCodeInput(event.target.value.toUpperCase())}
-              placeholder="ABC123"
-              maxLength={6}
-              disabled={isBusy}
-            />
-          </label>
-          <button type="button" onClick={handleJoinOnlineLobby} disabled={isBusy}>
-            Join by Code
-          </button>
-          <button
-            type="button"
-            onClick={handleAnalyzePosition}
-            disabled={
-              isBusy ||
-              !game ||
-              !game.current_dice_roll ||
-              isTurnLocked ||
-              game.mode !== "VS_COMPUTER"
-            }
-            title={
-              game && game.mode !== "VS_COMPUTER"
-                ? "Hint is disabled in multiplayer to keep play fair"
-                : undefined
-            }
-          >
-            Analyze Position
-          </button>
+          {game && (
+            <button className="quiet" disabled={isBusy} onClick={leave}>
+              New game
+            </button>
+          )}
         </div>
       </header>
-
-      <section className="status-grid hud-strip section-play section-match">
-        <div className="status-card">
-          <strong>Game</strong>
-          <span>{game ? game.game_id : "No game started"}</span>
-          {onlineLobbyCode ? <span>Code: {onlineLobbyCode}</span> : null}
-        </div>
-        <div className="status-card">
-          <strong>Current Player</strong>
-          <span>{game ? game.current_turn : "-"}</span>
-          <span>
-            You:{" "}
-            {onlinePlayerColor
-              ? onlinePlayerColor
-              : game?.mode === "ONLINE_MULTIPLAYER"
-                ? "SPECTATOR"
-                : "N/A"}
-          </span>
-        </div>
-        <div className="status-card">
-          <strong>Turn</strong>
-          <span>{game ? game.turn_number : "-"}</span>
-        </div>
-        <div className="status-card">
-          <strong>Match</strong>
-          <span>To: {game ? game.match_length : matchLength}</span>
-          <span>WHITE: {game ? game.score.WHITE : 0}</span>
-          <span>BLACK: {game ? game.score.BLACK : 0}</span>
-        </div>
-        <div className="status-card">
-          <strong>Cube</strong>
-          <span>Value: {game ? game.cube_value : 1}</span>
-          <span>Owner: {game?.cube_owner ?? "CENTER"}</span>
-          <span>
-            Pending:{" "}
-            {game?.cube_offered_by ? `${game.cube_offered_by} offered` : "None"}
-          </span>
-        </div>
-        <div className="status-card">
-          <strong>Computer Difficulty</strong>
-          <span>
-            {game
-              ? game.mode === "VS_COMPUTER"
-                ? game.computer_difficulty ?? "-"
-                : "N/A"
-              : "-"}
-          </span>
-        </div>
-        <div className="status-card">
-          <strong>Dice</strong>
-          <span>
-            {displayedDice ? `${displayedDice.die_1} / ${displayedDice.die_2}` : "Not rolled"}
-          </span>
-          {displayedDice && effectiveDiceOrder ? (
-            <span className="dice-order-label">
-              Order: {effectiveDiceOrder[0]} then {effectiveDiceOrder[1]}
+      <dialog className="paper guide" ref={guide} aria-labelledby="rules">
+        <form method="dialog">
+          <button aria-label="Close rules">×</button>
+        </form>
+        <h1 id="rules">How to play</h1>
+        <p>
+          <b>Race home.</b> Get all 15 checkers off the board first. White moves from point 24
+          toward 1, Black from 1 toward 24.
+        </p>
+        <p>
+          <b>Use the dice.</b> The higher opening roll starts and uses both dice. Tap a highlighted
+          checker for the active die, drag it to a lit point, or choose a move from the list. Tap
+          the dice to swap them before moving. Doubles give four moves.
+        </p>
+        <p>
+          <b>Protect your checkers.</b> Two or more on one point block your opponent. Land on a lone
+          opposing checker to send it to the bar. Checkers on the bar must re-enter first.
+        </p>
+        <p>
+          <b>Bear off.</b> Once all your checkers reach your last six points, move them off. A
+          bigger die can take off your farthest checker.
+        </p>
+        <p>
+          <b>Play a match.</b> Before rolling, offer a double to raise the stakes. Declining
+          concedes the current game at its old value. A gammon scores twice the stakes and a
+          backgammon scores three times.
+        </p>
+        <form method="dialog">
+          <button className="primary">Got it</button>
+        </form>
+      </dialog>
+      {!game ? (
+        <StartGameOverlay
+          error={error}
+          onResume={resume ? handleResume : undefined}
+          clearError={() => setError(null)}
+          waitingCode={isWaitingForOnlineOpponent ? onlineLobbyCode : null}
+          onCancel={leave}
+          isBusy={isBusy}
+          matchLength={matchLength}
+          setMatchLength={setMatchLength}
+          computerDifficulty={computerDifficulty}
+          setComputerDifficulty={setComputerDifficulty}
+          joinCodeInput={joinCodeInput}
+          setJoinCodeInput={setJoinCodeInput}
+          onPlayComputer={handleNewVsComputerGame}
+          onPlayLocal={handleNewLocalGame}
+          onCreateOnline={handleCreateOnlineLobby}
+          onJoinOnline={handleJoinOnlineLobby}
+          stats={gameStats}
+          onResetStats={handleResetStats}
+        />
+      ) : (
+        <div className="match">
+          <div className="scoreline">
+            {(["WHITE", "BLACK"] as const).map((color) => (
+              <div key={color} className={activePlayer === color ? "on-turn" : ""}>
+                <i className={color} />
+                {playerName(color)} <b>{game.score[color]}</b>
+                <small>{color === "WHITE" ? pipCounts?.white : pipCounts?.black} pips</small>
+              </div>
+            ))}
+            <span>
+              First to {game.match_length} · Cube ×{game.cube_value}{" "}
+              {game.cube_owner && `(${playerName(game.cube_owner)})`}
             </span>
-          ) : null}
-          {displayedDice ? (
-            <div className="dice-row">
-              <button
-                type="button"
-                className={`die-swap-button ${
-                  activeDieValue !== null && displayedDice.die_1 === activeDieValue
-                    ? "die-swap-button-active"
-                    : ""
-                }`}
-                onClick={handleSwapDiceOrder}
-                disabled={!canSwapDiceOrder}
-                aria-label="Swap dice order"
-                title={
-                  canSwapDiceOrder
-                    ? "Click to swap order"
-                    : "Swap is available before the first move only"
-                }
-              >
-                {renderDie(displayedDice.die_1, "current-die-1")}
-              </button>
-              <button
-                type="button"
-                className={`die-swap-button ${
-                  activeDieValue !== null && displayedDice.die_2 === activeDieValue
-                    ? "die-swap-button-active"
-                    : ""
-                }`}
-                onClick={handleSwapDiceOrder}
-                disabled={!canSwapDiceOrder}
-                aria-label="Swap dice order"
-                title={
-                  canSwapDiceOrder
-                    ? "Click to swap order"
-                    : "Swap is available before the first move only"
-                }
-              >
-                {renderDie(displayedDice.die_2, "current-die-2")}
-              </button>
-            </div>
-          ) : null}
-        </div>
-        <div className="status-card">
-          <strong>Pip Count</strong>
-          <span>WHITE: {pipCounts ? pipCounts.white : "-"}</span>
-          <span>BLACK: {pipCounts ? pipCounts.black : "-"}</span>
-          <span>
-            Lead:{" "}
-            {pipCounts
-              ? pipCounts.white === pipCounts.black
-                ? "Even"
-                : pipCounts.white < pipCounts.black
-                  ? `WHITE by ${pipCounts.black - pipCounts.white}`
-                  : `BLACK by ${pipCounts.white - pipCounts.black}`
-              : "-"}
-          </span>
-        </div>
-      </section>
-
-      {isWaitingForOnlineOpponent && onlineLobbyCode ? (
-        <section className="computer-panel section-play">
-          <strong>Online Lobby</strong>
-          <p>Share code <strong>{onlineLobbyCode}</strong> with opponent.</p>
-          <p>Waiting for second player to join...</p>
-        </section>
-      ) : null}
-
-      {game?.mode === "VS_COMPUTER" ? (
-        <section className="computer-panel computer-panel-compact section-play">
-          <strong>Computer Turn</strong>
-          <p>Phase: {game.computer_turn_phase ?? "IDLE"}</p>
-          {awaitingReviewAck ? (
-            <p>Review pending: click Continue in Post-Move Analysis to start the computer turn.</p>
-          ) : null}
-          {isComputerTurnActive && !awaitingReviewAck ? (
-            <p>Computer is taking its turn...</p>
-          ) : null}
-          {game.last_computer_roll ? (
-            <p>
-              Last roll: {game.last_computer_roll.die_1} / {game.last_computer_roll.die_2}{" "}
-            </p>
-          ) : (
-            <p>No computer roll yet.</p>
-          )}
-          {game.last_computer_roll ? (
-            <div className="dice-row">
-              {renderDie(game.last_computer_roll.die_1, "computer-die-1")}
-              {renderDie(game.last_computer_roll.die_2, "computer-die-2")}
-            </div>
-          ) : null}
-          <p>
-            Last move:{" "}
-            {game.last_computer_move ? turnMoveToLabel(game.last_computer_move) : "No move yet."}
-          </p>
-        </section>
-      ) : null}
-
-      {game?.cube_offered_by && cubeOfferedToMe ? (
-        <section className="analysis-panel section-match">
-          <strong>Doubling Cube</strong>
-          <p>
-            {game.cube_offered_by} offered to double to {game.cube_value * 2}.
-          </p>
-          <div className="button-row">
-            <button type="button" onClick={() => void handleRespondDouble("accept")} disabled={isBusy}>
-              Accept
-            </button>
-            <button type="button" onClick={() => void handleRespondDouble("reject")} disabled={isBusy}>
-              Reject
-            </button>
+            <span className="mode-name">
+              {game.mode === "VS_COMPUTER"
+                ? game.computer_difficulty?.toLowerCase()
+                : isOnlineGame
+                  ? `Online · ${onlineLobbyCode}`
+                  : "Local"}
+            </span>
           </div>
-        </section>
-      ) : null}
-
-      <section className="board-layout section-play section-match section-review section-settings">
-        <div className="board-shell">
-          {!game ? (
-            <StartGameOverlay
-              isBusy={isBusy}
-              matchLength={matchLength}
-              setMatchLength={setMatchLength}
-              computerDifficulty={computerDifficulty}
-              setComputerDifficulty={setComputerDifficulty}
-              joinCodeInput={joinCodeInput}
-              setJoinCodeInput={setJoinCodeInput}
-              onPlayComputer={handleNewVsComputerGame}
-              onPlayLocal={handleNewLocalGame}
-              onCreateOnline={handleCreateOnlineLobby}
-              onJoinOnline={handleJoinOnlineLobby}
-              stats={gameStats}
-              onResetStats={handleResetStats}
-            />
-          ) : null}
-          <BackgammonPixiBoard
-            board={rendererBoard}
-            canSwapDice={canSwapDiceOrder}
-            canRoll={Boolean(!isBusy && game && !game.current_dice_roll && !isTurnLocked && !awaitingReviewAck)}
-            canSubmit={Boolean(
-              !isBusy &&
-                game &&
-                !isTurnLocked &&
-                game.current_dice_roll &&
-                (isDraftComplete || isForcedPassTurn)
-            )}
-            canUndo={Boolean(!isBusy && !isTurnLocked && (pendingMoves.length > 0 || selectedSource))}
-            canDouble={canOfferDouble}
-            canAnalyze={Boolean(
-              !isBusy &&
-                game &&
-                game.current_dice_roll &&
-                !isTurnLocked &&
-                // HINT gives best-move analysis. In a 2-player human game the
-                // engine's recommendation is an unfair information advantage,
-                // so it's only available against the computer.
-                game.mode === "VS_COMPUTER"
-            )}
-            submitLabel={isForcedPassTurn ? "PASS" : "DONE"}
-            bestArrows={
-              hasBetterPostMove && !mistakeCardDismissed
-                ? postMoveFeedback?.best_move ?? null
-                : analysis?.best_move?.move ?? null
-            }
-            arrowsVisible={arrowsVisible}
-            replayKey={replayKey}
-            replayMove={replayMove}
-            flipBoard={isOnlineGame && onlinePlayerColor === "BLACK"}
-            isOpeningRoll={Boolean(
-              game &&
-                game.current_dice_roll &&
-                game.turn_number === 1 &&
-                (game.move_history?.length ?? 0) === 0 &&
-                pendingMoves.length === 0 &&
-                game.current_dice_roll.die_1 !== game.current_dice_roll.die_2
-            )}
-            scoreWhite={game?.score?.WHITE}
-            scoreBlack={game?.score?.BLACK}
-            matchLength={game?.match_length}
-            joinCode={
-              game?.mode === "ONLINE_MULTIPLAYER" && onlineLobbyCode
-                ? onlineLobbyCode
-                : null
-            }
-            onPointClick={(pointNumber) => {
-              if (selectedSource) {
-                addDestinationPoint(pointNumber);
-                return;
-              }
-              selectPointAsSource(pointNumber);
-            }}
-            onBarClick={() => {
-              if (selectedSource?.kind === "bar") {
-                setSelectedSource(null);
-                return;
-              }
-              selectBarAsSource();
-            }}
-            onBearOffClick={addDestinationBorneOff}
-            onSwapDice={handleSwapDiceOrder}
-            onAction={(action) => {
-              if (action === "roll") {
-                void handleRollDice();
-                return;
-              }
-              if (action === "done" || action === "pass") {
-                void handleSubmitMove();
-                return;
-              }
-              if (action === "undo") {
-                handleUndoDraftMove();
-                return;
-              }
-              if (action === "double") {
-                void handleOfferDouble();
-                return;
-              }
-              if (action === "menu") {
-                setMobileTab("settings");
-                if (game && game.winner === null) {
-                  if (!window.confirm("Abandon this game and return to the start screen?")) {
+          <div className="table">
+            <div className="board-shell">
+              <BackgammonPixiBoard
+                board={rendererBoard}
+                canSwapDice={canAct && canSwapDiceOrder}
+                canRoll={canRoll}
+                canSubmit={canSubmit}
+                canUndo={canUndo}
+                canDouble={canAct && canOfferDouble}
+                canAnalyze={canHint}
+                submitLabel={isForcedPassTurn ? "PASS" : "DONE"}
+                bestArrows={
+                  hasBetterPostMove && !mistakeCardDismissed
+                    ? (postMoveFeedback?.best_move ?? null)
+                    : hint
+                }
+                arrowsVisible={arrowsVisible}
+                flight={flight}
+                fastForward={fastForward}
+                onLand={landChecker}
+                rolling={rolling}
+                rollId={
+                  game.current_dice_roll && !historyFlight
+                    ? `${game.game_id}/${game.move_history.length}`
+                    : null
+                }
+                flipBoard={isOnlineGame && onlinePlayerColor === "BLACK"}
+                isOpeningRoll={Boolean(
+                  game &&
+                  game.current_dice_roll &&
+                  game.turn_number === 1 &&
+                  (game.move_history?.length ?? 0) === 0 &&
+                  pendingMoves.length === 0 &&
+                  game.current_dice_roll.die_1 !== game.current_dice_roll.die_2,
+                )}
+                scoreWhite={game?.score?.WHITE}
+                scoreBlack={game?.score?.BLACK}
+                matchLength={game?.match_length}
+                joinCode={
+                  game?.mode === "ONLINE_MULTIPLAYER" && onlineLobbyCode ? onlineLobbyCode : null
+                }
+                draggableMoves={canAct && legalReady && !isDraftComplete ? allowedNextMoves : null}
+                mover={game.current_turn}
+                onDropMove={(move) => playStep(move, true)}
+                onPointClick={(pointNumber) => {
+                  if (!canTap || !legalReady || isDraftComplete) return;
+                  if (selectedSource) {
+                    addDestinationPoint(pointNumber);
                     return;
                   }
-                }
-                setGame(null);
-                setPostMoveFeedback(null);
-                setAnalysis(null);
-                setAwaitingReviewAck(false);
-                resetMoveBuilder();
-                resetOnlineSession();
-                return;
-              }
-              if (action === "hint") {
-                if (game && game.mode !== "VS_COMPUTER") {
-                  setError("Hint is disabled in multiplayer to keep play fair.");
-                  return;
-                }
-                void handleAnalyzePosition();
-              }
-            }}
-          />
-          {postMoveFeedback && !mistakeCardDismissed ? (
-            <MistakeCard
-              feedback={postMoveFeedback}
-              formatMove={(m) => turnMoveToLabel(m as TurnMoveResponse)}
-              onDismiss={() => setMistakeCardDismissed(true)}
-              onReplayBest={
-                hasBetterPostMove && postMoveFeedback?.best_move
-                  ? () => startReplay(postMoveFeedback.best_move as TurnMoveResponse)
-                  : undefined
-              }
-              onReplayYour={
-                postMoveFeedback?.your_move
-                  ? () => startReplay(postMoveFeedback.your_move as TurnMoveResponse)
-                  : undefined
-              }
-              onContinue={
-                awaitingReviewAck
-                  ? () => {
-                      setAwaitingReviewAck(false);
-                      setError(null);
-                      setMistakeCardDismissed(true);
-                    }
-                  : undefined
-              }
-              arrowsVisible={arrowsVisible}
-              onToggleArrows={
-                hasBetterPostMove ? () => setArrowsVisible((v) => !v) : undefined
-              }
-            />
-          ) : null}
-          {game?.winner ? (
-            (() => {
-              const perf = perfFromMoveHistory(game.move_history ?? []);
-              return (
-                <GameOverBanner
-                  winner={game.winner}
-                  localPlayerColor={
-                    game.mode === "ONLINE_MULTIPLAYER"
-                      ? onlinePlayerColor
-                      : game.mode === "VS_COMPUTER"
-                        ? "WHITE"
-                        : null
-                  }
-                  scoreWhite={game.score?.WHITE ?? 0}
-                  scoreBlack={game.score?.BLACK ?? 0}
-                  matchLength={game.match_length ?? 1}
-                  pipWhite={pipCounts?.white ?? 0}
-                  pipBlack={pipCounts?.black ?? 0}
-                  perfWhite={perf.white}
-                  perfBlack={perf.black}
-                  // Computer's PR isn't meaningful (it IS the engine), so
-                  // hide its column in vs-computer mode.
-                  hideOpponentPerf={game.mode === "VS_COMPUTER"}
-                  onContinue={() => {
-                    setGame(null);
-                    setPostMoveFeedback(null);
-                    setAnalysis(null);
-                    setAwaitingReviewAck(false);
-                    resetMoveBuilder();
-                    resetOnlineSession();
-                  }}
-                />
-              );
-            })()
-          ) : null}
-          <div className="board-main legacy-board-renderer">
-            <div className="board-mobile-hud">
-              <span>
-                Score {game?.score.WHITE ?? 0}-{game?.score.BLACK ?? 0} / {game?.match_length ?? 1}
-              </span>
-              <span>Cube {game?.cube_value ?? 1}</span>
-              <span>
-                Pip {pipCounts ? `${pipCounts.white}:${pipCounts.black}` : "-"}
-              </span>
-            </div>
-            {displayedDice ? (
-              <div className={`board-dice-overlay ${isDiceRollingVisual ? "dice-rolling" : ""}`}>
-                <button
-                  type="button"
-                  className={`die-swap-button ${
-                    activeDieValue !== null && displayedDice.die_1 === activeDieValue
-                      ? "die-swap-button-active"
-                      : ""
-                  }`}
-                  onClick={handleSwapDiceOrder}
-                  disabled={!canSwapDiceOrder}
-                  aria-label="Swap dice order"
-                  title={
-                    canSwapDiceOrder
-                      ? "Click to swap order"
-                      : "Swap is available before the first move only"
-                  }
-                >
-                  {renderDie(displayedDice.die_1, "board-die-1")}
-                </button>
-                <button
-                  type="button"
-                  className={`die-swap-button ${
-                    activeDieValue !== null && displayedDice.die_2 === activeDieValue
-                      ? "die-swap-button-active"
-                      : ""
-                  }`}
-                  onClick={handleSwapDiceOrder}
-                  disabled={!canSwapDiceOrder}
-                  aria-label="Swap dice order"
-                  title={
-                    canSwapDiceOrder
-                      ? "Click to swap order"
-                      : "Swap is available before the first move only"
-                  }
-                >
-                  {renderDie(displayedDice.die_2, "board-die-2")}
-                </button>
-              </div>
-            ) : null}
-            <div className="points-row points-row-split">
-              <div className="points-half">
-                {topLeftPoints.map((point, index) => renderPoint(point, "down", index))}
-              </div>
-              <button
-                type="button"
-                className={`bar-column ${selectedSource?.kind === "bar" ? "zone-selected" : ""}`}
-                onClick={() => {
+                  selectPointAsSource(pointNumber);
+                }}
+                onBarClick={() => {
+                  if (!canTap || !legalReady || isDraftComplete) return;
                   if (selectedSource?.kind === "bar") {
                     setSelectedSource(null);
                     return;
                   }
                   selectBarAsSource();
                 }}
-                disabled={!canSelectBarAsSource}
-              >
-                <strong>Bar</strong>
-                <div className="tray-checker-group">
-                  <span className="tray-label">WHITE: {interactionBoard?.bar_counts.WHITE ?? 0}</span>
-                  <div className="tray-checkers">
-                    {Array.from(
-                      { length: Math.min(interactionBoard?.bar_counts.WHITE ?? 0, 5) },
-                      (_, index) => (
-                        <span key={`bar-white-${index}`} className="checker checker-white checker-mini" />
-                      )
-                    )}
-                    {(interactionBoard?.bar_counts.WHITE ?? 0) > 5 ? (
-                      <span className="tray-overflow">+{(interactionBoard?.bar_counts.WHITE ?? 0) - 5}</span>
-                    ) : null}
-                  </div>
-                </div>
-                <div className="tray-checker-group">
-                  <span className="tray-label">BLACK: {interactionBoard?.bar_counts.BLACK ?? 0}</span>
-                  <div className="tray-checkers">
-                    {Array.from(
-                      { length: Math.min(interactionBoard?.bar_counts.BLACK ?? 0, 5) },
-                      (_, index) => (
-                        <span key={`bar-black-${index}`} className="checker checker-black checker-mini" />
-                      )
-                    )}
-                    {(interactionBoard?.bar_counts.BLACK ?? 0) > 5 ? (
-                      <span className="tray-overflow">+{(interactionBoard?.bar_counts.BLACK ?? 0) - 5}</span>
-                    ) : null}
-                  </div>
-                </div>
-              </button>
-              <div className="points-half">
-                {topRightPoints.map((point, index) => renderPoint(point, "down", index + 6))}
-              </div>
-            </div>
-
-            <div className="points-row points-row-split">
-              <div className="points-half">
-                {bottomLeftPoints.map((point, index) => renderPoint(point, "up", index))}
-              </div>
-              <div className="bar-column bar-column-spacer" aria-hidden="true">
-                <strong>BAR</strong>
-              </div>
-              <div className="points-half">
-                {bottomRightPoints.map((point, index) => renderPoint(point, "up", index + 6))}
-              </div>
-            </div>
-          </div>
-
-          <aside className="borne-off-trays legacy-board-renderer">
-            <button
-              type="button"
-              className="zone-button borne-off-button"
-              onClick={addDestinationBorneOff}
-              disabled={!game || !selectedSource || !canBearOffFromSelectedSource || isTurnLocked}
-            >
-              <strong>Borne Off</strong>
-              <div className="tray-checker-group">
-                <span className="tray-label">
-                  WHITE: {interactionBoard?.borne_off_counts.WHITE ?? 0}
-                </span>
-                <div className="tray-checkers">
-                  {Array.from(
-                    { length: Math.min(interactionBoard?.borne_off_counts.WHITE ?? 0, 5) },
-                    (_, index) => (
-                      <span key={`off-white-${index}`} className="checker checker-white checker-mini" />
-                    )
+                onBearOffClick={() => {
+                  if (canTap && selectedSource) addDestinationBorneOff();
+                }}
+                onSwapDice={handleSwapDiceOrder}
+                onAction={(action) => {
+                  if (action === "roll") {
+                    void handleRollDice();
+                    return;
+                  }
+                  if (action === "done" || action === "pass") {
+                    void handleSubmitMove();
+                    return;
+                  }
+                  if (action === "undo") {
+                    handleUndoDraftMove();
+                    return;
+                  }
+                  if (action === "double") {
+                    void handleOfferDouble();
+                    return;
+                  }
+                  if (action === "menu") leave();
+                  if (action === "hint" && canHint)
+                    analysis ? setAnalysis(null) : void handleAnalyzePosition();
+                }}
+              />
+              {postMoveFeedback && !mistakeCardDismissed && !game.winner ? (
+                <MistakeCard
+                  feedback={postMoveFeedback}
+                  formatMove={(m) => turnMoveToLabel(m as TurnMoveResponse)}
+                  onDismiss={closeReview}
+                  onReplayBest={
+                    hasBetterPostMove && postMoveFeedback?.best_move
+                      ? () => startReplay(postMoveFeedback.best_move as TurnMoveResponse)
+                      : undefined
+                  }
+                  onReplayYour={
+                    postMoveFeedback?.your_move
+                      ? () => startReplay(postMoveFeedback.your_move as TurnMoveResponse)
+                      : undefined
+                  }
+                  onContinue={closeReview}
+                  arrowsVisible={arrowsVisible}
+                  onToggleArrows={hasBetterPostMove ? () => setArrowsVisible((v) => !v) : undefined}
+                />
+              ) : null}
+              {game?.winner && !watching
+                ? (() => {
+                    const perf = perfFromMoveHistory(game.move_history ?? []);
+                    return (
+                      <GameOverBanner
+                        winner={game.winner}
+                        localPlayerColor={
+                          game.mode === "ONLINE_MULTIPLAYER"
+                            ? onlinePlayerColor
+                            : game.mode === "VS_COMPUTER"
+                              ? "WHITE"
+                              : null
+                        }
+                        scoreWhite={game.score?.WHITE ?? 0}
+                        scoreBlack={game.score?.BLACK ?? 0}
+                        matchLength={game.match_length ?? 1}
+                        pipWhite={pipCounts?.white ?? 0}
+                        pipBlack={pipCounts?.black ?? 0}
+                        perfWhite={perf.white}
+                        perfBlack={perf.black}
+                        // Computer's PR isn't meaningful (it IS the engine), so
+                        // hide its column in vs-computer mode.
+                        hideOpponentPerf={game.mode === "VS_COMPUTER"}
+                        onContinue={leave}
+                      />
+                    );
+                  })()
+                : null}
+              {game.cube_offered_by && (
+                <div className="cube paper" role="status">
+                  {cubeOfferedToMe ? (
+                    <>
+                      <b>
+                        {!isOnlineGame && playerName(opponent(game.cube_offered_by)) + ", "}Accept a
+                        double to {game.cube_value * 2}?
+                      </b>
+                      <div className="row">
+                        <button disabled={isBusy} onClick={() => handleRespondDouble("accept")}>
+                          Accept
+                        </button>
+                        <button disabled={isBusy} onClick={() => handleRespondDouble("reject")}>
+                          Decline · lose {game.cube_value}
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    "Waiting for your opponent to respond…"
                   )}
-                  {(interactionBoard?.borne_off_counts.WHITE ?? 0) > 5 ? (
-                    <span className="tray-overflow">
-                      +{(interactionBoard?.borne_off_counts.WHITE ?? 0) - 5}
-                    </span>
-                  ) : null}
                 </div>
-              </div>
-              <div className="tray-checker-group">
-                <span className="tray-label">
-                  BLACK: {interactionBoard?.borne_off_counts.BLACK ?? 0}
-                </span>
-                <div className="tray-checkers">
-                  {Array.from(
-                    { length: Math.min(interactionBoard?.borne_off_counts.BLACK ?? 0, 5) },
-                    (_, index) => (
-                      <span key={`off-black-${index}`} className="checker checker-black checker-mini" />
-                    )
-                  )}
-                  {(interactionBoard?.borne_off_counts.BLACK ?? 0) > 5 ? (
-                    <span className="tray-overflow">
-                      +{(interactionBoard?.borne_off_counts.BLACK ?? 0) - 5}
-                    </span>
-                  ) : null}
-                </div>
-              </div>
-            </button>
-            <div className="zone-button borne-off-display">
-              <strong>Off Trays</strong>
-              <span>White Home: Right Side</span>
-              <span>Black Home: Right Side</span>
+              )}
             </div>
-          </aside>
-
-          <div className="board-float-actions legacy-board-renderer">
-            <button
-              type="button"
-              className="board-float-button board-float-button-menu mobile-only-action"
-              onClick={() => setMobileTab("settings")}
-              disabled={isBusy}
-            >
-              MENU
-            </button>
-            <button
-              type="button"
-              className="board-float-button board-float-button-hint mobile-only-action"
-              onClick={handleAnalyzePosition}
-              disabled={
-                isBusy ||
-                !game ||
-                !game.current_dice_roll ||
-                isTurnLocked ||
-                game.mode !== "VS_COMPUTER"
-              }
-            >
-              HINT
-            </button>
-            {canOfferDouble ? (
-              <button
-                type="button"
-                className="board-float-button"
-                onClick={() => void handleOfferDouble()}
-                disabled={isBusy}
-              >
-                DOUBLE
-              </button>
-            ) : null}
-            {!game?.current_dice_roll ? (
-              <button
-                type="button"
-                className="board-float-button"
-                onClick={handleRollDice}
-                disabled={isBusy || !game || isTurnLocked || awaitingReviewAck}
-              >
-                ROLL
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="board-float-button"
-                onClick={handleSubmitMove}
-                disabled={
-                  isBusy ||
-                  !game ||
-                  isTurnLocked ||
-                  (!isDraftComplete && !isForcedPassTurn)
-                }
-              >
-                {isForcedPassTurn ? "PASS" : "DONE"}
-              </button>
-            )}
-            <button
-              type="button"
-              className="board-float-button board-float-button-undo"
-              onClick={handleUndoDraftMove}
-              disabled={isBusy || isTurnLocked || (pendingMoves.length === 0 && !selectedSource)}
-            >
-              UNDO
-            </button>
-          </div>
-        </div>
-      </section>
-
-      <section className="draft-panel section-play">
-        <strong>Draft Moves</strong>
-        <p>Click a checker to auto-move by the active die. Click a die to swap order.</p>
-        {activeDieValue !== null ? <p>Active die: {activeDieValue}</p> : null}
-        <p>Legal full-turn sequences: {legalTurns.length}</p>
-        {isForcedPassTurn ? (
-          <p>No legal moves are available for this roll. Click PASS to advance the turn.</p>
-        ) : null}
-        {selectedSource ? (
-          <p className="selected-source">
-            Selected source: {selectedSource.kind === "bar" ? "BAR" : `P${selectedSource.point}`}
-          </p>
-        ) : null}
-
-        {pendingMoves.length === 0 ? (
-          <p>No moves drafted yet.</p>
-        ) : (
-          <ol>
-            {pendingMoves.map((move, index) => (
-              <li key={`${moveToLabel(move)}-${index}`}>{moveToLabel(move)}</li>
-            ))}
-          </ol>
-        )}
-      </section>
-
-      {awaitingReviewAck && (!postMoveFeedback || mistakeCardDismissed || postMoveFeedback.classification === "GOOD") ? (
-        <section className="review-continue-panel section-play section-review">
-          <button
-            type="button"
-            className="review-continue-btn"
-            onClick={() => {
-              setAwaitingReviewAck(false);
-              setError(null);
-            }}
-            disabled={isBusy}
-          >
-            Continue to opponent turn
-          </button>
-        </section>
-      ) : null}
-
-      <MistakeHistory
-        entries={mistakeHistoryEntries}
-        selectedIndex={selectedHistoryIndex}
-        onSelect={handleSelectMistake}
-      />
-
-      <section className="turn-feed-panel section-review">
-        <strong>Move History</strong>
-        {game?.move_history?.length ? (
-          <p>Click a move to review details.</p>
-        ) : null}
-        {!game?.move_history || game.move_history.length === 0 ? (
-          <p>No turns yet.</p>
-        ) : (
-          <div className="history-list">
-            {game.move_history.map((entry, index) => {
-              const isSelected = selectedHistoryIndex === index;
-              return (
-                <button
-                  type="button"
-                  key={`${entry.timestamp}-${index}`}
-                  className={`history-item ${isSelected ? "history-item-selected" : ""}`}
-                  onClick={() => setSelectedHistoryIndex(index)}
-                >
-                  <span className={`feed-player feed-player-${entry.player.toLowerCase()}`}>
-                    {entry.player}
-                  </span>
-                  <span>
-                    {entry.dice_roll.die_1}-{entry.dice_roll.die_2}
-                  </span>
-                  <span>{turnMoveToLabel(entry.move_played)}</span>
-                  <span>{formatHistoryTimestamp(entry.timestamp)}</span>
-                  <span className="history-classification">
-                    {entry.analysis_result?.classification ?? "NO_ANALYSIS"}
-                  </span>
+            <aside className="turn paper">
+              <div aria-live="polite">
+                <span className="eyebrow">
+                  Turn {watching ? game.move_history.length : game.turn_number} ·{" "}
+                  {activePlayer?.toLowerCase()}
+                </span>
+                <h2>
+                  {watching
+                    ? game.mode === "VS_COMPUTER"
+                      ? "Computer moves"
+                      : "Opponent moves"
+                    : game.winner
+                      ? "Match over"
+                      : hasBetterPostMove
+                        ? "Move review"
+                        : game.cube_offered_by
+                          ? "Double offered"
+                          : isComputerTurnActive
+                            ? "Computer’s turn"
+                            : !isOnlineMyTurn
+                              ? "Opponent’s turn"
+                              : game.mode === "LOCAL"
+                                ? playerName(game.current_turn) + "’s turn"
+                                : "Your turn"}
+                </h2>
+              </div>
+              {error && (
+                <div role="alert">
+                  {error}
+                  {legalMoveHints.length > 0 && <p>{legalMoveHints.slice(0, 3).join(" · ")}</p>}
+                  {computerStepFailed && <button onClick={computerStepRetry}>Retry</button>}
+                </div>
+              )}
+              {watching && playingTurn ? (
+                <div className="watching">
+                  <div className="row dice">
+                    {renderDie(playingTurn.dice_roll.die_1, "first")}
+                    {renderDie(playingTurn.dice_roll.die_2, "second")}
+                  </div>
+                  <ol>
+                    {playingTurn.moves.map((move, i) => (
+                      <li key={i} aria-current={i === step ? "step" : undefined}>
+                        <span>{i < step ? "✓" : i + 1}</span>
+                        {moveToLabel(move)}
+                      </li>
+                    ))}
+                  </ol>
+                  <button onClick={finishPlayback}>Skip animation</button>
+                </div>
+              ) : hasBetterPostMove ? (
+                <button className="primary" onClick={closeReview}>
+                  {awaitingReviewAck ? "Continue" : "Back to play"}
                 </button>
-              );
-            })}
+              ) : (
+                !game.winner &&
+                !game.cube_offered_by && (
+                  <>
+                    {displayedDice && (
+                      <div className="row dice">
+                        {[displayedDice.die_1, displayedDice.die_2].map((value, i) => (
+                          <span
+                            key={i}
+                            className={
+                              !isDraftComplete && activeDieValue === value
+                                ? "active-die"
+                                : "rest-die"
+                            }
+                          >
+                            {renderDie(value, String(i))}
+                          </span>
+                        ))}
+                        {canAct && canSwapDiceOrder && (
+                          <button onClick={handleSwapDiceOrder}>Swap dice</button>
+                        )}
+                        {isDouble && <span>{pendingMoves.length} of 4</span>}
+                      </div>
+                    )}
+                    {isTurnLocked ? (
+                      <p>
+                        {isComputerTurnActive
+                          ? "The computer is choosing a move…"
+                          : "Waiting for your opponent…"}
+                      </p>
+                    ) : !currentDice ? (
+                      <>
+                        <RollButton rolling={rolling} disabled={!canRoll} onRoll={handleRollDice} />
+                        {canOfferDouble && game.match_length > 1 && (
+                          <button onClick={handleOfferDouble}>
+                            Offer double to {game.cube_value * 2}
+                          </button>
+                        )}
+                      </>
+                    ) : legalFailed ? (
+                      <>
+                        <p role="alert">Couldn’t load your moves. Your turn is safe.</p>
+                        <button onClick={() => setRetry((n) => n + 1)}>Retry moves</button>
+                      </>
+                    ) : !legalReady ? (
+                      <p>Finding legal moves…</p>
+                    ) : (
+                      <>
+                        {pendingMoves.length > 0 && (
+                          <div className="draft">{pendingMoves.map(moveToLabel).join(" · ")}</div>
+                        )}
+                        {isDraftComplete || isForcedPassTurn ? (
+                          <button
+                            className="primary"
+                            disabled={!canSubmit}
+                            onClick={handleSubmitMove}
+                          >
+                            {isBusy
+                              ? "Checking move…"
+                              : isForcedPassTurn
+                                ? "Pass turn"
+                                : "Finish turn"}
+                          </button>
+                        ) : (
+                          <>
+                            <p>
+                              {barAllowedAsSource
+                                ? "Re-enter from the bar first."
+                                : `Tap a highlighted ${game.current_turn.toLowerCase()} checker to move ${activeDieValue}, or drag it to choose a landing point.`}
+                            </p>
+                            {hint && (
+                              <div className="hint">
+                                <strong>
+                                  {pendingMoves.length ? "Suggested finish" : "Suggested turn"}
+                                </strong>
+                                <div>{turnMoveToLabel(hint)}</div>
+                                {hintReason && <small>{hintReason}</small>}
+                                <button disabled={!canTap} onClick={() => playStep(hint.moves[0])}>
+                                  Try {moveToLabel(hint.moves[0])}
+                                </button>
+                              </div>
+                            )}
+                            {analysisError && <p role="alert">{analysisError}</p>}
+                          </>
+                        )}
+                        <div className="row">
+                          {canUndo && <button onClick={handleUndoDraftMove}>Undo</button>}
+                          {game.mode === "VS_COMPUTER" && !isDraftComplete && !isForcedPassTurn && (
+                            <button
+                              disabled={!canHint}
+                              onClick={() =>
+                                analysis ? setAnalysis(null) : handleAnalyzePosition()
+                              }
+                            >
+                              {isBusy ? "Thinking…" : analysis ? "Hide hint" : "Get hint"}
+                            </button>
+                          )}
+                        </div>
+                        {!!allowedNextMoves.length && (
+                          <div className="choices" role="group" aria-label="Legal moves">
+                            {allowedNextMoves.map((move) => {
+                              const target = move.to_point
+                                ? interactionBoard?.points[move.to_point - 1]
+                                : null;
+                              const hit = target?.owner === opponent(game.current_turn);
+                              return (
+                                <button
+                                  key={moveKey(move)}
+                                  onClick={() => playStep(move)}
+                                  disabled={!canTap}
+                                >
+                                  {moveToLabel(move)}
+                                  {hit && <small> Hit</small>}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </>
+                )
+              )}
+              {game.mode === "VS_COMPUTER" && (
+                <label className="pause-review">
+                  <input
+                    type="checkbox"
+                    checked={pauseReview}
+                    disabled={isBusy}
+                    onChange={(e) => {
+                      setPauseReview(e.target.checked);
+                      if (!e.target.checked && postMoveFeedback) closeReview();
+                    }}
+                  />
+                  Pause to review mistakes
+                </label>
+              )}
+              {latestTurn && !watching && (
+                <div className="last">
+                  <span className="eyebrow">Last play · {playerName(latestTurn.player)}</span>
+                  <div>
+                    {latestTurn.dice_roll.die_1}–{latestTurn.dice_roll.die_2} ·{" "}
+                    {turnMoveToLabel(latestTurn)}
+                  </div>
+                  {entry &&
+                    latestTurn.moves.length > 0 &&
+                    !currentDice &&
+                    !hasBetterPostMove &&
+                    !game.winner &&
+                    !game.cube_offered_by && (
+                      <button
+                        className="watch-again"
+                        disabled={isBusy}
+                        onClick={() =>
+                          flight ? finishPlayback() : startReplay(entry.move_played, entry)
+                        }
+                      >
+                        {flight ? "Stop replay" : "Replay last turn"}
+                      </button>
+                    )}
+                </div>
+              )}
+            </aside>
           </div>
-        )}
-        {selectedHistoryEntry ? (
-          <div className="history-review">
-            <strong>Selected Move Review</strong>
-            <p>
-              Move: {turnMoveToLabel(selectedHistoryEntry.move_played)} | Dice:{" "}
-              {selectedHistoryEntry.dice_roll.die_1}-{selectedHistoryEntry.dice_roll.die_2}
-            </p>
-            <p>Played: {formatHistoryTimestamp(selectedHistoryEntry.timestamp)}</p>
-            <p>
-              Board Before Pip Count: WHITE {computePipCount(selectedHistoryEntry.board_before, "WHITE")} | BLACK{" "}
-              {computePipCount(selectedHistoryEntry.board_before, "BLACK")}
-            </p>
-            <p>
-              Board After Pip Count: WHITE {computePipCount(selectedHistoryEntry.board_after, "WHITE")} | BLACK{" "}
-              {computePipCount(selectedHistoryEntry.board_after, "BLACK")}
-            </p>
-            <p>
-              Mistake Classification:{" "}
-              <strong>{selectedHistoryEntry.analysis_result?.classification ?? "NO_ANALYSIS"}</strong>
-            </p>
-          </div>
-        ) : null}
-      </section>
-
-      {game?.winner && game.post_game_review ? (
-        <section className="analysis-panel section-match">
-          <strong>Post-Game Review</strong>
-          <p>
-            Winner: <strong>{game.winner}</strong>
-          </p>
-          <p>
-            Total Moves: {game.post_game_review.total_moves} | Good:{" "}
-            {game.post_game_review.good_moves} | Inaccuracies:{" "}
-            {game.post_game_review.inaccuracies} | Errors: {game.post_game_review.errors} |
-            Blunders: {game.post_game_review.blunders}
-          </p>
-          <p>
-            Total Equity Lost: {game.post_game_review.total_equity_lost.toFixed(3)} | Average
-            Equity Loss: {game.post_game_review.average_equity_loss.toFixed(3)}
-          </p>
-          {game.post_game_review.worst_move ? (
-            <p>
-              Worst Move (Turn {game.post_game_review.worst_move.turn_index}):{" "}
-              {turnMoveToLabel(game.post_game_review.worst_move.move_played)} | Loss{" "}
-              {game.post_game_review.worst_move.equity_loss.toFixed(3)} (
-              {game.post_game_review.worst_move.classification}) at{" "}
-              {formatHistoryTimestamp(game.post_game_review.worst_move.timestamp)}
-            </p>
-          ) : (
-            <p>No analyzed human moves available for worst-move detection.</p>
-          )}
-        </section>
-      ) : null}
-
-      {error ? (
-        <section className="error-panel section-play section-review section-match">
-          <strong>{computerStepFailed ? "Backend unreachable" : "Validation Error"}</strong>
-          <p>{error}</p>
-          {legalMoveHints.length > 0 ? (
-            <>
-              <strong>Legal move options:</strong>
-              <ul>
-                {legalMoveHints.map((hint, index) => (
-                  <li key={`${hint}-${index}`}>{hint}</li>
-                ))}
-              </ul>
-            </>
-          ) : null}
-          {computerStepFailed ? (
-            <button
-              type="button"
-              className="error-panel-retry"
-              onClick={computerStepRetry}
-            >
-              Retry
-            </button>
-          ) : null}
-        </section>
-      ) : null}
-
-      <section className="analysis-panel section-review">
-        <strong>Move Analysis (Engine)</strong>
-        {analysisError ? <p>{analysisError}</p> : null}
-        {!analysis ? (
-          <p>Click Analyze Position after rolling dice to view best move suggestions.</p>
-        ) : (
-          <>
-            <p>
-              <strong>Best Move:</strong>{" "}
-              {analysis.best_move ? turnMoveToLabel(analysis.best_move.move) : "No legal move"}
-            </p>
-            {analysis.best_move ? (
-              <p>
-                Equity: {analysis.best_move.equity.toFixed(3)} | Win:{" "}
-                {formatPercent(analysis.best_move.evaluation.win_probability)} | Gammon Win:{" "}
-                {formatPercent(analysis.best_move.evaluation.gammon_win_probability)} | Backgammon
-                Win: {formatPercent(analysis.best_move.evaluation.backgammon_win_probability)}
-              </p>
-            ) : null}
-            <p>
-              <strong>Calculation:</strong> {analysis.ranking_method} | Rollout used:{" "}
-              {analysis.rollout_used ? "Yes" : "No"} (candidates:{" "}
-              {analysis.rollout_candidates_scored}) | Opening book applied:{" "}
-              {analysis.opening_book_applied ? "Yes" : "No"}
-            </p>
-            {analysis.rollout_errors && analysis.rollout_errors.length > 0 ? (
-              <p>
-                <strong>Rollout Errors:</strong> {analysis.rollout_errors.join(" | ")}
-              </p>
-            ) : null}
-
-            <div className="analysis-candidates">
-              {analysis.candidates.map((candidate, index) => (
-                <article key={`${index}-${candidate.equity}`} className="analysis-candidate">
-                  <strong>
-                    #{index + 1} {turnMoveToLabel(candidate.move)}
-                  </strong>
-                  <span>
-                    Equity {candidate.equity.toFixed(3)} | Win{" "}
-                    {formatPercent(candidate.evaluation.win_probability)} | Lose{" "}
-                    {formatPercent(candidate.evaluation.lose_probability)}
-                  </span>
-                </article>
+          {analysis && (
+            <details className="paper review">
+              <summary>Compare moves from the start of this turn</summary>
+              <p>{analysis.ranking_method}</p>
+              {analysis.candidates.slice(0, 5).map((c, i) => (
+                <p key={i}>
+                  <b>{turnMoveToLabel(c.move)}</b> · {formatPercent(c.evaluation.win_probability)}{" "}
+                  win · {c.equity.toFixed(3)} equity
+                </p>
               ))}
-            </div>
-          </>
-        )}
-      </section>
-
-      <nav className="mobile-bottom-nav">
-        <button
-          type="button"
-          className={mobileTab === "play" ? "mobile-tab-active" : ""}
-          onClick={() => setMobileTab("play")}
-        >
-          Play
-        </button>
-        <button
-          type="button"
-          className={mobileTab === "match" ? "mobile-tab-active" : ""}
-          onClick={() => setMobileTab("match")}
-        >
-          Match
-        </button>
-        <button
-          type="button"
-          className={mobileTab === "review" ? "mobile-tab-active" : ""}
-          onClick={() => setMobileTab("review")}
-        >
-          Review
-        </button>
-        <button
-          type="button"
-          className={mobileTab === "settings" ? "mobile-tab-active" : ""}
-          onClick={() => setMobileTab("settings")}
-        >
-          Settings
-        </button>
-      </nav>
+            </details>
+          )}
+          {!!game.move_history.length && (
+            <details className="paper review">
+              <summary>
+                Match review · {game.move_history.length}{" "}
+                {game.move_history.length === 1 ? "turn" : "turns"} · {mistakeHistoryEntries.length}{" "}
+                {mistakeHistoryEntries.length === 1 ? "mistake" : "mistakes"}
+              </summary>
+              {game.post_game_review && (
+                <p>
+                  Good moves {game.post_game_review.good_moves} · Slips{" "}
+                  {game.post_game_review.inaccuracies} · Errors {game.post_game_review.errors} ·
+                  Blunders {game.post_game_review.blunders} · Average loss{" "}
+                  {game.post_game_review.average_equity_loss.toFixed(3)}
+                </p>
+              )}
+              {!game.winner && (
+                <MistakeHistory
+                  entries={mistakeHistoryEntries}
+                  selectedIndex={selectedHistoryIndex}
+                  onSelect={handleSelectMistake}
+                />
+              )}
+              <h3>Move history</h3>
+              <div className="log">
+                {game.move_history.map((entry, i) => (
+                  <button
+                    key={entry.timestamp + i}
+                    aria-pressed={selectedHistoryIndex === i}
+                    onClick={() => {
+                      closeReview();
+                      setSelectedHistoryIndex(i);
+                    }}
+                  >
+                    <b>
+                      {i + 1}. {playerName(entry.player)}
+                    </b>
+                    <span>
+                      {entry.dice_roll.die_1}–{entry.dice_roll.die_2} ·{" "}
+                      {turnMoveToLabel(entry.move_played)}
+                    </span>
+                    <small>{entry.analysis_result?.classification}</small>
+                  </button>
+                ))}
+              </div>
+              {selectedHistoryEntry && (
+                <p>
+                  {formatHistoryTimestamp(selectedHistoryEntry.timestamp)} ·{" "}
+                  {playerName(selectedHistoryEntry.player)} moved from{" "}
+                  {computePipCount(selectedHistoryEntry.board_before, selectedHistoryEntry.player)}{" "}
+                  to{" "}
+                  {computePipCount(selectedHistoryEntry.board_after, selectedHistoryEntry.player)}{" "}
+                  pips.
+                  {selectedHistoryEntry.analysis_result && (
+                    <>
+                      {" "}
+                      Best play {turnMoveToLabel(selectedHistoryEntry.analysis_result.best_move)} ·
+                      Equity lost {selectedHistoryEntry.analysis_result.equity_loss.toFixed(3)}
+                    </>
+                  )}
+                </p>
+              )}
+            </details>
+          )}
+        </div>
+      )}
     </main>
   );
 }

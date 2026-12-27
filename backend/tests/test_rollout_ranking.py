@@ -69,7 +69,8 @@ def test_rollout_ranking_changes_best_move_when_enabled(monkeypatch) -> None:
             return _simple_eval(0.8)
         return _simple_eval(0.0)
 
-    def fake_rollout_eval(state: BoardState, _player: PlayerColor) -> EvaluationResult:
+    def fake_rollout_eval(state: BoardState, _player: PlayerColor, *, win_only: bool) -> EvaluationResult:
+        assert not win_only
         # _evaluate_with_rollout is now called with the opponent as the
         # on-roll player (post-move convention), and the engine flips the
         # result. So mock values are in opponent-POV: positive = bad for

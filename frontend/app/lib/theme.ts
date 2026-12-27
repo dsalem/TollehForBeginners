@@ -28,7 +28,7 @@ export const palette = {
   barIdle:        0x4d2e16,
   barSelected:    0x7d4e26,
   barEdgeIdle:    0x1c0e04,
-  barEdgeLegal:   0xffd166,
+  barEdgeLegal:   0xffbf38,
   barGrainLight:  0x6e4220,
   barGrainDark:   0x2e1a0c,
 
@@ -42,18 +42,18 @@ export const palette = {
   pointZoneFill:  0xf2dfbf,
   pointZoneEdge:  0x8f6b48,
 
-  // Triangles (burgundy + bone, dimensional gradient stops)
+  // Triangles (burgundy + green, dimensional gradient stops)
   triangleDark:        0x7a2e23,
   triangleDarkTop:     0x94392c,
   triangleDarkBottom:  0x641e15,
-  triangleLight:       0xe9d8b6,
-  triangleLightTop:    0xf0e2bc,
-  triangleLightBottom: 0xcdb87f,
+  triangleLight:       0x235347,
+  triangleLightTop:    0x34695c,
+  triangleLightBottom: 0x163f39,
   triangleStitch:      0x9d6f2c,
 
   // Highlights
   glowSelected:   0x2f6bff,
-  glowLegal:      0xffd166,
+  glowLegal:      0xffbf38,
 
   // Move analysis marks
   bestMarkFill:   0xf2c94c,
@@ -83,19 +83,18 @@ export const palette = {
   dieFaceTop:     0xfcf5dd,
   dieFaceBottom:  0xdcc899,
   dieEdgeIdle:    0xa48656,
-  dieEdgeActive:  0x225bd8,
+  dieEdgeActive:  0xa04c17,
   diePip:         0x7a1a14,
 
   // Action buttons (named by intent so re-skins are easy)
   btnDefault:     0x8a5a2f,
-  btnDefaultEdge: 0x5b371f,
+  btnDefaultEdge: 0xe1b266,
   btnMenu:        0x74502d,
-  btnUndoLeft:    0x9a416a,
-  btnUndoRight:   0xb64c7a,
+  btnUndoLeft:    0x85432c,
+  btnUndoRight:   0x8b432c,
   btnHint:        0x9e7433,
-  btnRoll:        0x43a757,
-  btnDouble:      0x0f9f55,
-  btnSubmit:      0x32a857,
+  btnDouble:      0x24574a,
+  btnSubmit:      0x20584a,
 
   // Text inks
   textInk:        0x2c1a10,
@@ -125,7 +124,7 @@ export const stroke = {
   panelEdgeWidth: 2,
   pointZoneWidth: 1,
   glowSelected:   5,
-  glowLegal:      3,
+  glowLegal:      5,
   barLegal:       4,
   barIdle:        2,
   buttonWidth:    2,

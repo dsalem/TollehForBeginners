@@ -1,118 +1,81 @@
-/**
- * Board art primitives — gradient factories + dimensional draw helpers.
- *
- * Everything here is a thin wrapper over Pixi v8's Graphics / FillGradient
- * APIs. The board renderer (BackgammonPixiBoard.tsx) calls these so it can
- * stay focused on layout & state rather than pixel-level styling.
- *
- * FillGradient instances are stateful in Pixi, so we build a fresh one per
- * call. They're cheap to construct.
- */
+import { Container, FillGradient, Graphics, Rectangle, Sprite, Texture } from "pixi.js";
+import { palette, stroke } from "./theme";
+import type { PlayerColor } from "./boardAdapter";
 
-import { Container, FillGradient, Graphics, Rectangle } from "pixi.js";
-import { palette, alpha, stroke } from "./theme";
+// Local coordinates keep these fills independent of the size and position
+// of the shape. Each material only needs a single gradient texture.
+function material(colors: number[], horizontal = false) {
+  return new FillGradient({
+    type: "linear",
+    start: { x: 0, y: 0 },
+    end: horizontal ? { x: 1, y: 0 } : { x: 0, y: 1 },
+    colorStops: colors.map((color, i) => ({ offset: i / (colors.length - 1), color })),
+  });
+}
+export const woodGrad = material([0x945b35, 0x653820, 0x4e2818, 0x6b3a20, 0x391b11]);
+export const feltGrad = material([0xe1c494, 0xffedc9, 0xf5e4c1, 0xffedc9, 0xdaba8b]);
+export const barGrad = material([0x371a10, 0x895231, 0x61371f, 0x4b2816, 0x30150c], true);
+export const triDarkGrad = material(
+  [palette.triangleDarkBottom, 0xaa4635, palette.triangleDarkBottom],
+  true,
+);
+export const triLightGrad = material(
+  [palette.triangleLightBottom, 0x337968, palette.triangleLightBottom],
+  true,
+);
+const dieFaceGrad = material([0xffffff, 0xfff8e6, 0xf2dbad]);
 
-// ── Gradient factories ──────────────────────────────────────────────────────
-// All gradients run vertically (y0=0 → y1=h) unless noted.
-
-export function woodGrad(h: number): FillGradient {
-  const g = new FillGradient(0, 0, 0, h);
-  g.addColorStop(0,    palette.frameWoodLight);
-  g.addColorStop(0.5,  palette.frameWood);
-  g.addColorStop(1,    palette.frameWoodDark);
-  return g;
+// Bake the bevels and soft shadow once at high resolution, then reuse the
+// same two sprites' textures on points, on the bar and during playback.
+const stones = new Map<PlayerColor, Texture>();
+function stoneTexture(owner: PlayerColor) {
+  const cached = stones.get(owner);
+  if (cached) return cached;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 288;
+  const ctx = canvas.getContext("2d")!;
+  ctx.translate(144, 144);
+  const white = owner === "WHITE";
+  function disc(y: number, r: number, colors: string[]) {
+    const paint = ctx.createLinearGradient(-r * 0.45, y - r, r * 0.45, y + r);
+    colors.forEach((c, i) => paint.addColorStop(i / (colors.length - 1), c));
+    ctx.fillStyle = paint;
+    ctx.beginPath();
+    ctx.arc(0, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.shadowColor = "rgba(28,12,5,.55)";
+  ctx.shadowBlur = 12;
+  ctx.shadowOffsetY = 8;
+  disc(6, 101, white ? ["#b48c52", "#603916"] : ["#172539", "#020916"]);
+  ctx.shadowColor = "transparent";
+  disc(0, 100, white ? ["#fffcdf", "#ba8646", "#825324"] : ["#a2bdd7", "#314e70", "#000713"]);
+  disc(-4, 95, white ? ["#ffffff", "#fff4d8", "#e8c586"] : ["#5f81a3", "#1b3857", "#060f21"]);
+  disc(-4, 74, white ? ["#b48e4c", "#fffef1"] : ["#030b15", "#6284a7"]);
+  disc(-4, 69, white ? ["#e7c993", "#fffae7", "#fff4d2"] : ["#0a192d", "#1d3856", "#102338"]);
+  ctx.beginPath();
+  ctx.arc(0, -4, 87, Math.PI * 1.09, Math.PI * 1.64);
+  ctx.lineWidth = 5;
+  ctx.lineCap = "round";
+  ctx.strokeStyle = white ? "#ffffff" : "#c2e1ff99";
+  ctx.stroke();
+  const texture = Texture.from(canvas);
+  stones.set(owner, texture);
+  return texture;
 }
 
-export function feltGrad(h: number): FillGradient {
-  const g = new FillGradient(0, 0, 0, h);
-  g.addColorStop(0, palette.feltSurface);
-  g.addColorStop(1, palette.feltShade);
-  return g;
-}
-
-export function barGrad(h: number): FillGradient {
-  const g = new FillGradient(0, 0, 0, h);
-  g.addColorStop(0,   palette.barGrainLight);
-  g.addColorStop(0.5, palette.barIdle);
-  g.addColorStop(1,   palette.barGrainDark);
-  return g;
-}
-
-export function triDarkGrad(h: number): FillGradient {
-  const g = new FillGradient(0, 0, 0, h);
-  g.addColorStop(0, palette.triangleDarkTop);
-  g.addColorStop(1, palette.triangleDarkBottom);
-  return g;
-}
-
-export function triLightGrad(h: number): FillGradient {
-  const g = new FillGradient(0, 0, 0, h);
-  g.addColorStop(0, palette.triangleLightTop);
-  g.addColorStop(1, palette.triangleLightBottom);
-  return g;
-}
-
-export function dieFaceGrad(h: number): FillGradient {
-  const g = new FillGradient(0, 0, 0, h);
-  g.addColorStop(0, palette.dieFaceTop);
-  g.addColorStop(1, palette.dieFaceBottom);
-  return g;
-}
-
-// ── Checker stone (dimensional, layered to fake a radial gradient) ─────────
-// Draws (in order, all at /around centre x,y):
-//   1. drop-shadow ellipse beneath
-//   2. dark outer disc (full radius)
-//   3. mid-tone disc (~93% radius) — gives the bevel effect
-//   4. bright highlight disc (~63% radius) — offset up-left, very low alpha
-//   5. tournament inner ring (stroked, ~63% radius)
-//   6. tiny bright specular dot
 export function drawCheckerStone(
   parent: Container,
   x: number,
   y: number,
   radius: number,
-  owner: "WHITE" | "BLACK",
-): void {
-  const isWhite = owner === "WHITE";
-  const dark    = isWhite ? palette.whiteEdge      : palette.blackEdge;
-  const mid     = isWhite ? palette.whiteFaceMid   : palette.blackFaceMid;
-  const highlit = isWhite ? palette.whiteFaceTop   : palette.blackFaceTop;
-  const spec    = isWhite ? palette.whiteHighlight : palette.blackHighlight;
-
-  // 1. shadow
-  const shadow = new Graphics();
-  shadow
-    .ellipse(x + 2, y + 4, radius * 0.98, radius * 0.46)
-    .fill({ color: palette.checkerShadow, alpha: alpha.checkerShadow });
-  parent.addChild(shadow);
-
-  // 2-5. layered disc. The outer ring is wider (radius * 0.88 vs 0.93) and
-  // gets an extra dark stroke so the checker reads as a discrete object even
-  // when its face colour is in the same family as the felt.
-  const disc = new Graphics();
-  // outer dark ring
-  disc.circle(x, y, radius).fill(dark);
-  // mid face (slightly smaller so the dark ring is visually thicker)
-  disc.circle(x, y, radius * 0.88).fill(mid);
-  // crisp outline so checkers separate from cream/burgundy points
-  disc.circle(x, y, radius).stroke({ color: dark, width: 1.2, alpha: 0.95 });
-  // highlight wash, offset up-left
-  disc
-    .circle(x - radius * 0.18, y - radius * 0.20, radius * 0.78)
-    .fill({ color: highlit, alpha: 0.55 });
-  // tournament inner ring
-  disc
-    .circle(x, y, radius * 0.62)
-    .stroke({ color: dark, width: 1, alpha: 0.7 });
-  parent.addChild(disc);
-
-  // 6. specular dot
-  const spot = new Graphics();
-  spot
-    .circle(x - radius * 0.36, y - radius * 0.38, radius * 0.18)
-    .fill({ color: spec, alpha: isWhite ? 0.85 : 0.45 });
-  parent.addChild(spot);
+  owner: PlayerColor,
+) {
+  const stone = new Sprite(stoneTexture(owner));
+  stone.anchor.set(0.5);
+  stone.position.set(x, y);
+  stone.width = stone.height = radius * 2.88;
+  return parent.addChild(stone);
 }
 
 // ── Dice face (rounded ivory cube with deep-red pips, slight rotation) ─────
@@ -145,8 +108,12 @@ export function drawDieFace(
 
   const die = new Graphics();
   die
+    .roundRect(-size / 2, -size / 2 + 4, size, size, size * 0.18)
+    .fill(0x9c7445)
+    .stroke({ color: 0x57371a, width: 1.5 });
+  die
     .roundRect(-size / 2, -size / 2, size, size, size * 0.18)
-    .fill(dieFaceGrad(size))
+    .fill(dieFaceGrad)
     .stroke({
       color: active ? palette.dieEdgeActive : palette.dieEdgeIdle,
       width: active ? stroke.dieActive : stroke.dieIdle,
@@ -161,19 +128,46 @@ export function drawDieFace(
   wrap.addChild(die);
 
   // Pip layout — coordinates are relative to the cube centre (range ±size/2).
-  const o = size * 0.27;       // pip offset from centre
+  const o = size * 0.27; // pip offset from centre
   const layouts: Record<number, Array<[number, number]>> = {
     1: [[0, 0]],
-    2: [[-o, -o], [o, o]],
-    3: [[-o, -o], [0, 0], [o, o]],
-    4: [[-o, -o], [o, -o], [-o, o], [o, o]],
-    5: [[-o, -o], [o, -o], [0, 0], [-o, o], [o, o]],
-    6: [[-o, -o], [o, -o], [-o, 0], [o, 0], [-o, o], [o, o]],
+    2: [
+      [-o, -o],
+      [o, o],
+    ],
+    3: [
+      [-o, -o],
+      [0, 0],
+      [o, o],
+    ],
+    4: [
+      [-o, -o],
+      [o, -o],
+      [-o, o],
+      [o, o],
+    ],
+    5: [
+      [-o, -o],
+      [o, -o],
+      [0, 0],
+      [-o, o],
+      [o, o],
+    ],
+    6: [
+      [-o, -o],
+      [o, -o],
+      [-o, 0],
+      [o, 0],
+      [-o, o],
+      [o, o],
+    ],
   };
   const pipR = size * 0.085;
   const pip = new Graphics();
   for (const [px, py] of layouts[value] ?? []) {
+    pip.circle(px, py + 1.5, pipR).fill(0xffffff);
     pip.circle(px, py, pipR).fill(palette.diePip);
   }
+  pip.eventMode = shadow.eventMode = "none";
   wrap.addChild(pip);
 }

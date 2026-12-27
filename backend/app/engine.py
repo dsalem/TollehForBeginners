@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
 import json
 from math import exp
 import subprocess
@@ -20,6 +22,20 @@ except Exception:  # pragma: no cover - optional dependency
 _GNUBG_ROLLOUT_LOCK = threading.Lock()
 
 
+@lru_cache(maxsize=128)
+def _native_scores(rows: tuple, dice: tuple[int, int], depth: int, win_only: bool = False) -> dict:
+    """Keep win-only searches separate from searches that value gammons."""
+    completed = subprocess.run(
+        [sys.executable, str(Path(__file__).with_name("native_scores.py"))],
+        input=json.dumps([rows, dice, depth, win_only]),
+        text=True, capture_output=True, timeout=4 if depth <= 2 else 55, check=True,
+    )
+    scores = json.loads(completed.stdout)
+    if not scores:
+        raise ValueError("No native scores")
+    return scores
+
+
 def _extract_rollout_probabilities(rollout_result: Any) -> Any:
     if (
         isinstance(rollout_result, (tuple, list))
@@ -34,17 +50,20 @@ def _run_rollout_subprocess(
     gnubg_board: list[list[int]],
     rollout_games: int,
     n_plies: int,
+    win_only: bool = False,
 ) -> tuple[float, float, float, float, float]:
     payload = json.dumps(
         {
             "board": gnubg_board,
             "ngames": rollout_games,
             "n": n_plies,
+            "win_only": win_only,
         }
     )
     script = (
         "import json, sys, gnubg_nn\n"
         "data=json.loads(sys.argv[1])\n"
+        "if data['win_only']: gnubg_nn.set.score(1, 1)\n"
         "key=gnubg_nn.key_of_board(data['board'])\n"
         "r=gnubg_nn.rollout(key, ngames=int(data['ngames']), n=int(data['n']))\n"
         "print(json.dumps(r))\n"
@@ -121,6 +140,8 @@ class BackgammonEngine(ABC):
         dice_roll: DiceRoll,
         player_color: PlayerColor,
         deduplicate_final_states: bool = True,
+        *,
+        win_only: bool = False,
     ) -> MoveAnalysisResult:
         raise NotImplementedError
 
@@ -349,6 +370,8 @@ class DummyEngine(BackgammonEngine):
         dice_roll: DiceRoll,
         player_color: PlayerColor,
         deduplicate_final_states: bool = True,
+        *,
+        win_only: bool = False,
     ) -> MoveAnalysisResult:
         legal_moves = board_state_before_move.generate_legal_turn_moves(
             player=player_color,
@@ -373,12 +396,14 @@ class DummyEngine(BackgammonEngine):
             )
 
         candidates.sort(key=lambda candidate: candidate.equity, reverse=True)
-        candidates, opening_book_applied = _prefer_opening_book_candidate(
-            board_state_before_move=board_state_before_move,
-            dice_roll=dice_roll,
-            player_color=player_color,
-            candidates=candidates,
-        )
+        opening_book_applied = False
+        if not win_only:
+            candidates, opening_book_applied = _prefer_opening_book_candidate(
+                board_state_before_move=board_state_before_move,
+                dice_roll=dice_roll,
+                player_color=player_color,
+                candidates=candidates,
+            )
         return MoveAnalysisResult(
             best_move=candidates[0] if candidates else None,
             candidates=candidates,
@@ -478,6 +503,7 @@ class GnuBgEngine(DummyEngine):
         dice_roll: DiceRoll,
         player_color: PlayerColor,
         deduplicate_final_states: bool,
+        win_only: bool = False,
     ) -> list[MoveCandidate]:
         if gnubg_nn is None:
             raise RuntimeError("gnubg_nn is unavailable")
@@ -490,97 +516,40 @@ class GnuBgEngine(DummyEngine):
 
         if not legal_moves:
             return []
+        if len(legal_moves) == 1:
+            # No decision to rank. Native best_move can fail on a forced
+            # pass or the final bear-off. Score the sole position directly.
+            move = legal_moves[0]
+            after = board_state_before_move.copy()
+            for step in move.moves:
+                after.apply_single_checker_move(step)
+            evaluation = self._fallback_engine.evaluate_position(after, player_color)
+            return [MoveCandidate(move, after, evaluation, evaluation.equity)]
 
-        legal_candidates_by_key: dict[str, MoveCandidate] = {}
-        unmatched_candidates: list[MoveCandidate] = []
-        opponent_color = BoardState.opponent(player_color)
-        for legal_move in legal_moves:
-            resulting_board = board_state_before_move.copy()
-            for single_move in legal_move.moves:
-                resulting_board.apply_single_checker_move(single_move)
-
-            # Post-move: the opponent is on roll, so evaluate from their POV
-            # and flip the result. Evaluating with player_color at board[1]
-            # gives the just-moved player a phantom on-roll bonus.
-            opp_evaluation = self.evaluate_position(resulting_board, opponent_color)
-            evaluation = self._flip_post_move_eval(opp_evaluation)
-            candidate = MoveCandidate(
-                move=legal_move,
-                resulting_board=resulting_board,
-                evaluation=evaluation,
-                equity=evaluation.equity,
-            )
-            unmatched_candidates.append(candidate)
-            try:
-                gnubg_board = self.board_state_to_gnubg_board(
-                    resulting_board, player_color
-                )
-                # gnubg_nn.best_move() returns candidate keys with the current
-                # player row first, while our evaluation helpers use opponent
-                # row first. Swap rows here so we match GNUBG's candidate list.
-                key = gnubg_nn.key_of_board([gnubg_board[1], gnubg_board[0]])
-                legal_candidates_by_key[key] = candidate
-            except Exception:
-                continue
-
-        gnubg_board = self.board_state_to_gnubg_board(board_state_before_move, player_color)
-        best_move_result = gnubg_nn.best_move(
-            gnubg_board,
-            dice_roll.die_1,
-            dice_roll.die_2,
-            self._n_plies,
-            b"X",
-            0,
-            0,
-            1,
-            0,
+        rows = self.board_state_to_gnubg_board(board_state_before_move, player_color)
+        if not all(map(sum, rows)):
+            # The native library can crash on synthetic or finished positions.
+            return []
+        scores = _native_scores(
+            tuple(map(tuple, rows)), _normalize_dice_pair(dice_roll), self._n_plies, win_only
         )
-        if not isinstance(best_move_result, tuple) or len(best_move_result) < 2:
-            return unmatched_candidates
+        opponent = BoardState.opponent(player_color)
+        by_key: dict[str, list[MoveCandidate]] = {}
+        for move in legal_moves:
+            board = board_state_before_move.copy()
+            for step in move.moves:
+                board.apply_single_checker_move(step)
+            key = gnubg_nn.key_of_board(self.board_state_to_gnubg_board(board, opponent))
+            if key not in scores:
+                # Don't mix heuristic and native equities in a single ranking.
+                return []
+            probabilities, equity = scores[key]
+            # The move list reports *opponent-on-roll* probabilities but
+            # *mover* equity. Convert the former for the coach and match proxy.
+            evaluation = self._flip_post_move_eval(self._evaluation_from_probabilities(probabilities))
+            by_key.setdefault(key, []).append(MoveCandidate(move, board, evaluation, equity))
 
-        raw_ranked_candidates = best_move_result[1]
-        ranked_candidates: list[MoveCandidate] = []
-        used_keys: set[str] = set()
-
-        for raw_candidate in raw_ranked_candidates:
-            if not isinstance(raw_candidate, tuple) or len(raw_candidate) < 4:
-                continue
-
-            candidate_key = raw_candidate[0]
-            raw_probabilities = raw_candidate[2]
-            raw_equity = raw_candidate[3]
-            if not isinstance(candidate_key, str):
-                continue
-
-            existing_candidate = legal_candidates_by_key.get(candidate_key)
-            if existing_candidate is None:
-                continue
-
-            # gnubg's best_move() already returns post-move evaluations
-            # from the moving player's POV with the opponent on roll
-            # (i.e., correctly handles the perspective flip internally).
-            # Verified empirically: best_move's raw_win for "13/8 24/23"
-            # matches BLACK-on-roll perspective (0.499), not WHITE-on-roll
-            # (0.542). So no flip needed here.
-            evaluation = self._evaluation_from_probabilities(raw_probabilities)
-            ranked_candidates.append(
-                MoveCandidate(
-                    move=existing_candidate.move,
-                    resulting_board=existing_candidate.resulting_board,
-                    evaluation=evaluation,
-                    equity=float(raw_equity),
-                )
-            )
-            used_keys.add(candidate_key)
-
-        if not ranked_candidates:
-            return unmatched_candidates
-
-        for key, candidate in legal_candidates_by_key.items():
-            if key not in used_keys:
-                ranked_candidates.append(candidate)
-
-        return ranked_candidates
+        return [candidate for key in scores for candidate in by_key.get(key, [])]
 
     @staticmethod
     def _flip_post_move_eval(opp_eval: EvaluationResult) -> EvaluationResult:
@@ -630,17 +599,18 @@ class GnuBgEngine(DummyEngine):
         )
 
     def _evaluate_with_rollout(
-        self, board_state: BoardState, player_color: PlayerColor
+        self, board_state: BoardState, player_color: PlayerColor, *, win_only: bool = False
     ) -> EvaluationResult:
         if gnubg_nn is None:
             raise RuntimeError("gnubg_nn is unavailable")
 
         gnubg_board = self.board_state_to_gnubg_board(board_state, player_color)
-        if self._use_rollout_subprocess:
+        if self._use_rollout_subprocess or win_only:
             probabilities: Any = _run_rollout_subprocess(
                 gnubg_board,
                 self._rollout_games,
                 self._n_plies,
+                win_only,
             )
         else:
             position_id = gnubg_nn.position_id(gnubg_board)
@@ -683,6 +653,8 @@ class GnuBgEngine(DummyEngine):
         dice_roll: DiceRoll,
         player_color: PlayerColor,
         deduplicate_final_states: bool = True,
+        *,
+        win_only: bool = False,
     ) -> MoveAnalysisResult:
         if self.is_available():
             try:
@@ -691,6 +663,7 @@ class GnuBgEngine(DummyEngine):
                     dice_roll=dice_roll,
                     player_color=player_color,
                     deduplicate_final_states=deduplicate_final_states,
+                    win_only=win_only,
                 )
             except Exception:
                 candidates = []
@@ -703,6 +676,7 @@ class GnuBgEngine(DummyEngine):
                 dice_roll=dice_roll,
                 player_color=player_color,
                 deduplicate_final_states=deduplicate_final_states,
+                win_only=win_only,
             )
             return MoveAnalysisResult(
                 best_move=fallback.best_move,
@@ -712,6 +686,13 @@ class GnuBgEngine(DummyEngine):
                 rollout_candidates_scored=0,
                 rollout_errors=None,
                 opening_book_applied=fallback.opening_book_applied,
+            )
+
+        if len(candidates) == 1:
+            return MoveAnalysisResult(
+                best_move=candidates[0],
+                candidates=candidates,
+                ranking_method="Forced play (only one legal outcome).",
             )
 
         rollout_scored = 0
@@ -733,7 +714,7 @@ class GnuBgEngine(DummyEngine):
                     # Otherwise gnubg simulates a phantom free turn for the
                     # just-moved player and inflates their win probability.
                     opp_rollout_eval = self._evaluate_with_rollout(
-                        candidate.resulting_board, rollout_opponent
+                        candidate.resulting_board, rollout_opponent, win_only=win_only
                     )
                     rollout_eval = self._flip_post_move_eval(opp_rollout_eval)
                 except Exception as exc:

@@ -1,12 +1,7 @@
 "use client";
 
-/**
- * Empty-board "Start a Game" overlay.
- *
- * Shown when no game is active. Floats inside the board-shell, sized to
- * the felt area. Uses the existing top-level handlers (handleNewLocalGame
- * etc.) so the underlying game-creation logic is unchanged.
- */
+import { useState } from "react";
+import TableIllustration from "./TableIllustration";
 
 type ComputerDifficulty = "BEGINNER" | "INTERMEDIATE" | "ADVANCED" | "EXPERT";
 
@@ -18,6 +13,11 @@ type GameStats = {
 
 type Props = {
   isBusy: boolean;
+  error: string | null;
+  clearError: () => void;
+  waitingCode: string | null;
+  onCancel: () => void;
+  onResume?: () => void;
   matchLength: 1 | 3 | 5 | 7 | 9;
   setMatchLength: (n: 1 | 3 | 5 | 7 | 9) => void;
   computerDifficulty: ComputerDifficulty;
@@ -34,6 +34,11 @@ type Props = {
 
 export default function StartGameOverlay({
   isBusy,
+  error,
+  clearError,
+  waitingCode,
+  onCancel,
+  onResume,
   matchLength,
   setMatchLength,
   computerDifficulty,
@@ -47,133 +52,202 @@ export default function StartGameOverlay({
   stats,
   onResetStats,
 }: Props) {
+  const [mode, setMode] = useState("Computer");
+  const [copied, setCopied] = useState(false);
+  const code = joinCodeInput.trim();
+  const labels = {
+    BEGINNER: "Learn the rules against a casual opponent.",
+    INTERMEDIATE: "Practice against an engine that picks its top move.",
+    ADVANCED: "Face a mix of the engine’s two strongest moves.",
+    EXPERT: "Challenge the engine at its strongest setting.",
+  };
+  const gamesPlayed =
+    stats &&
+    stats.local.games +
+      stats.vsComputer.wins +
+      stats.vsComputer.losses +
+      stats.online.wins +
+      stats.online.losses;
   return (
-    <div className="start-overlay" role="dialog" aria-modal="true" aria-labelledby="start-overlay-title">
-      <div className="start-overlay-card">
-        <div className="start-overlay-eyebrow">Tolleh · Backgammon</div>
-        <h2 id="start-overlay-title" className="start-overlay-title">Start a game</h2>
-        <p className="start-overlay-sub">
-          Choose how you want to play. You can change match length and difficulty before you begin.
-        </p>
-
-        <div className="start-overlay-controls">
-          <label className="start-overlay-control">
-            <span>Match length</span>
-            <select
-              value={matchLength}
-              onChange={(e) => setMatchLength(Number(e.target.value) as 1 | 3 | 5 | 7 | 9)}
-              disabled={isBusy}
-            >
-              <option value={1}>1 point</option>
-              <option value={3}>3 points</option>
-              <option value={5}>5 points</option>
-              <option value={7}>7 points</option>
-              <option value={9}>9 points</option>
-            </select>
-          </label>
-
-          <label className="start-overlay-control">
-            <span>Computer level</span>
-            <select
-              value={computerDifficulty}
-              onChange={(e) => setComputerDifficulty(e.target.value as ComputerDifficulty)}
-              disabled={isBusy}
-            >
-              <option value="BEGINNER">Beginner</option>
-              <option value="INTERMEDIATE">Intermediate</option>
-              <option value="ADVANCED">Advanced</option>
-              <option value="EXPERT">Expert</option>
-            </select>
-          </label>
-        </div>
-
-        <div className="start-overlay-actions">
-          <button
-            type="button"
-            className="start-overlay-btn start-overlay-btn-primary"
-            onClick={onPlayComputer}
-            disabled={isBusy}
-          >
-            Play vs Computer
-          </button>
-          <button
-            type="button"
-            className="start-overlay-btn"
-            onClick={onPlayLocal}
-            disabled={isBusy}
-          >
-            Local 2-Player
-          </button>
-        </div>
-
-        <div className="start-overlay-divider"><span>or play online</span></div>
-
-        <div className="start-overlay-online">
-          <button
-            type="button"
-            className="start-overlay-btn start-overlay-btn-ghost"
-            onClick={onCreateOnline}
-            disabled={isBusy}
-          >
-            Create lobby
-          </button>
-          <div className="start-overlay-join">
-            <input
-              value={joinCodeInput}
-              onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
-              placeholder="ABC123"
-              maxLength={6}
-              disabled={isBusy}
-              aria-label="Join code"
-            />
+    <div className="welcome">
+      <TableIllustration />
+      <section className="setup paper">
+        {waitingCode ? (
+          <>
+            <span className="eyebrow">Online match</span>
+            <h1>Invite a friend</h1>
+            <p>Share this code. Your match starts when they join.</p>
+            <strong className="lobby-code">{waitingCode}</strong>
             <button
-              type="button"
-              className="start-overlay-btn start-overlay-btn-ghost"
-              onClick={onJoinOnline}
-              disabled={isBusy || joinCodeInput.trim().length === 0}
+              className="primary"
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(waitingCode);
+                  setCopied(true);
+                } catch {
+                  window.prompt("Copy your game code", waitingCode);
+                }
+              }}
             >
-              Join
+              {copied ? "Code copied" : "Copy code"}
             </button>
-          </div>
-        </div>
-
-        {stats ? (
-          <div className="start-overlay-stats">
-            <div className="start-overlay-stats-row">
-              <span>vs Computer</span>
-              <strong>
-                {stats.vsComputer.wins}W – {stats.vsComputer.losses}L
-              </strong>
-            </div>
-            <div className="start-overlay-stats-row">
-              <span>Online</span>
-              <strong>
-                {stats.online.wins}W – {stats.online.losses}L
-              </strong>
-            </div>
-            <div className="start-overlay-stats-row">
-              <span>Local 2-Player</span>
-              <strong>{stats.local.games} played</strong>
-            </div>
-            {onResetStats &&
-            (stats.vsComputer.wins +
-              stats.vsComputer.losses +
-              stats.online.wins +
-              stats.online.losses +
-              stats.local.games >
-              0) ? (
-              <button
-                type="button"
-                className="start-overlay-stats-reset"
-                onClick={onResetStats}
-                disabled={isBusy}
-              >
-                Reset record
+            <button
+              onClick={() => {
+                onCancel();
+                setCopied(false);
+              }}
+            >
+              Stop waiting
+            </button>
+          </>
+        ) : (
+          <>
+            <h1>New game</h1>
+            {onResume && (
+              <button disabled={isBusy} onClick={onResume}>
+                Resume match
               </button>
-            ) : null}
-          </div>
-        ) : null}
-      </div>
+            )}
+            <div className="modes" role="group" aria-label="Play mode">
+              {["Computer", "Local", "Online"].map((name, i) => (
+                <button
+                  key={name}
+                  aria-pressed={mode === name}
+                  disabled={isBusy}
+                  onClick={() => {
+                    setMode(name);
+                    clearError();
+                  }}
+                >
+                  <svg
+                    width="21"
+                    height="21"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.7"
+                    strokeLinecap="round"
+                    aria-hidden
+                  >
+                    <path
+                      d={
+                        [
+                          "M3 4h18v13H3zM12 17v4M8 21h8",
+                          "M10 9a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM1 20v-2a6 5 0 0 1 12 0v2M15 6a3 3 0 0 1 0 6M16 13q6 0 6 7",
+                          "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM2 12h20M12 2q-9 10 0 20 9-10 0-20Z",
+                        ][i]
+                      }
+                    />
+                  </svg>
+                  {name}
+                </button>
+              ))}
+            </div>
+            {mode === "Computer" ? (
+              <label className="level">
+                Opponent level
+                <select
+                  value={computerDifficulty}
+                  disabled={isBusy}
+                  onChange={(e) => setComputerDifficulty(e.target.value as ComputerDifficulty)}
+                >
+                  {Object.keys(labels).map((k) => (
+                    <option key={k} value={k}>
+                      {k[0] + k.slice(1).toLowerCase()}
+                    </option>
+                  ))}
+                </select>
+                <small>{labels[computerDifficulty]}</small>
+              </label>
+            ) : (
+              <p>
+                {mode === "Local"
+                  ? "Take turns on this device. White moves toward point 1 and Black toward point 24."
+                  : "Create a match, or enter a friend’s code below to join theirs."}
+              </p>
+            )}
+            <fieldset disabled={isBusy}>
+              <legend>
+                Match length{" "}
+                <span>
+                  First to {matchLength} {matchLength === 1 ? "point" : "points"}
+                </span>
+              </legend>
+              <div className="lengths">
+                {([1, 3, 5, 7, 9] as const).map((n) => (
+                  <button
+                    key={n}
+                    aria-pressed={matchLength === n}
+                    onClick={() => setMatchLength(n)}
+                  >
+                    {n}
+                  </button>
+                ))}
+              </div>
+            </fieldset>
+            <button
+              className="primary"
+              disabled={isBusy}
+              onClick={
+                mode === "Computer"
+                  ? onPlayComputer
+                  : mode === "Local"
+                    ? onPlayLocal
+                    : onCreateOnline
+              }
+            >
+              {isBusy
+                ? "Connecting…"
+                : mode === "Online"
+                  ? "Create lobby"
+                  : mode === "Local"
+                    ? "Play on this device"
+                    : "Play vs computer"}
+              <span aria-hidden>→</span>
+            </button>
+            {mode === "Online" && (
+              <form
+                className="join"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!isBusy && code.length === 6) onJoinOnline();
+                }}
+              >
+                <input
+                  aria-label="Join code"
+                  placeholder="6-character code"
+                  value={joinCodeInput}
+                  autoComplete="off"
+                  onChange={(e) =>
+                    setJoinCodeInput(
+                      e.target.value
+                        .toUpperCase()
+                        .replace(/[^A-Z0-9]/g, "")
+                        .slice(0, 6),
+                    )
+                  }
+                  disabled={isBusy}
+                />
+                <button disabled={isBusy || code.length !== 6}>Join</button>
+              </form>
+            )}
+          </>
+        )}
+        {error && <p role="alert">{error}</p>}
+        {stats && !!gamesPlayed && (
+          <details className="record">
+            <summary>Your record · {gamesPlayed} played</summary>
+            <p>
+              Computer · {stats.vsComputer.wins}W / {stats.vsComputer.losses}L<br />
+              Online · {stats.online.wins}W / {stats.online.losses}L<br />
+              Local · {stats.local.games} played
+            </p>
+            <button disabled={isBusy} onClick={onResetStats}>
+              Reset record
+            </button>
+          </details>
+        )}
+      </section>
     </div>
   );
 }

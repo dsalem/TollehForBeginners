@@ -4,6 +4,8 @@ import { ImageResponse } from "next/og";
 // composition collapses into mush, so we keep just the two overlapping
 // checkers — still reads as backgammon, still uses the brand palette.
 
+// Avoid Windows file-URL failures in the Node OG font loader.
+export const runtime = "edge";
 export const size = { width: 32, height: 32 };
 export const contentType = "image/png";
 

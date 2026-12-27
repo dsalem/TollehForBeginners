@@ -1,9 +1,25 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Application, Container, Graphics, Rectangle, Text, TextStyle } from "pixi.js";
-import type { RendererBoardState, TurnMoveResponse, PlayerColor } from "../lib/boardAdapter";
-import { palette, alpha, stroke, dim, typography, motion } from "../lib/theme";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  type FederatedPointerEvent,
+  Application,
+  Container,
+  Graphics,
+  Rectangle,
+  Text,
+  TextStyle,
+} from "pixi.js";
+import type {
+  RendererBoardState,
+  TurnMoveResponse,
+  PlayerColor,
+  SingleCheckerMovePayload,
+} from "../lib/boardAdapter";
+import { palette, alpha, stroke, dim, typography } from "../lib/theme";
+import RollButton from "./RollButton";
+import type { Flight, Slot } from "../lib/turnPlayback";
+import { playFlight, tossDice, type Anchor } from "../lib/boardMotion";
 import {
   woodGrad,
   feltGrad,
@@ -25,6 +41,9 @@ type Props = {
   canDouble: boolean;
   canAnalyze: boolean;
   submitLabel: "DONE" | "PASS";
+  draggableMoves: SingleCheckerMovePayload[] | null;
+  mover: PlayerColor;
+  onDropMove: (move: SingleCheckerMovePayload) => void;
   onPointClick: (point: number) => void;
   onBarClick: () => void;
   onBearOffClick: () => void;
@@ -32,9 +51,11 @@ type Props = {
   onAction: (action: BoardAction) => void;
   bestArrows?: TurnMoveResponse | null;
   arrowsVisible?: boolean;
-  replayKey?: number;
-  /** Move to animate when replayKey changes. Falls back to bestArrows. */
-  replayMove?: TurnMoveResponse | null;
+  flight: Flight | null;
+  fastForward: boolean;
+  onLand: () => void;
+  rollId: string | null;
+  rolling: boolean;
   /** When true, render the board from BLACK's perspective (home at bottom). */
   flipBoard?: boolean;
   /** When true, the dice are the "roll for first move" pair — show one on
@@ -166,6 +187,116 @@ function pointGeometry(flipBoard: boolean): PointGeometry[] {
   return result;
 }
 
+// A moving piece and a resting piece must always use the same stack slot.
+function slotAnchor(geos: PointGeometry[], slot: Slot, player: PlayerColor, flip: boolean): Anchor {
+  const lower = (player === "WHITE") !== flip;
+  const index = Math.min(5, slot.index);
+  if (slot.location === "bar") {
+    const radius = BAR / 2 - 2;
+    return {
+      x: BAR_X + BAR / 2,
+      y: HEIGHT / 2 + (lower ? 1 : -1) * (radius + 9 + index * 31),
+      radius,
+    };
+  }
+  if (slot.location === "off") {
+    const bottom = BOARD_Y + (lower ? ROW_H + 20 : 0) + ROW_H - 10;
+    return {
+      x: SIDE_X + (SIDE - 16) / 2,
+      y: bottom - 10 - slot.index * 9,
+      radius: (SIDE - 16) * 0.39,
+      height: 4,
+    };
+  }
+  const g = geos.find((p) => p.number === slot.location)!;
+  const radius = 30;
+  const inset = radius + 5 + index * 43;
+  return { x: g.x + g.w / 2, y: g.y + (g.orientation === "down" ? inset : g.h - inset), radius };
+}
+
+// Tap and drag share the same checker. Only capture the release once
+// the pointer moves beyond tap slop. Dropping elsewhere cancels the move.
+function enableDrag(
+  root: Container,
+  layer: Container,
+  tops: Map<number | "bar", Container>,
+  geos: PointGeometry[],
+  moves: SingleCheckerMovePayload[] | null,
+  mover: PlayerColor,
+  drop: Props["onDropMove"],
+  render: () => void,
+) {
+  if (!moves?.length) return () => {};
+  root.eventMode = "static";
+  root.hitArea = new Rectangle(0, 0, WIDTH, HEIGHT);
+  type Target = { area: Rectangle; move: SingleCheckerMovePayload };
+  let drag: {
+    id: number;
+    x: number;
+    y: number;
+    source: Container;
+    targets: Target[];
+    piece?: Container;
+  } | null = null;
+  const finish = () => {
+    if (!drag) return;
+    drag.source.visible = true;
+    layer.removeChildren().forEach((child) => child.destroy({ children: true }));
+    drag = null;
+    render();
+  };
+  root.on("pointerupoutside", finish);
+  root.on("pointercancel", finish);
+  root.on("pointerupcapture", (e: FederatedPointerEvent) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    if (!drag.piece) {
+      drag = null;
+      return;
+    }
+    e.stopPropagation();
+    const target = drag.targets.find((t) => t.area.contains(e.global.x, e.global.y));
+    finish();
+    if (target) drop(target.move);
+  });
+  root.on("pointermove", (e: FederatedPointerEvent) => {
+    if (!drag || drag.id !== e.pointerId) return;
+    const { x, y } = e.global;
+    if (!drag.piece) {
+      if (Math.hypot(x - drag.x, y - drag.y) < 14) return;
+      drag.source.visible = false;
+      const glow = layer.addChild(new Graphics());
+      for (const { area } of drag.targets) {
+        glow
+          .roundRect(area.x, area.y, area.width, area.height, 9)
+          .fill({ color: 0xffc447, alpha: 0.32 })
+          .stroke({ color: 0xffb622, width: 6 });
+      }
+      drag.piece = drawCheckerStone(layer, x, y, 35, mover);
+    }
+    drag.piece.position.set(x, y);
+    render();
+  });
+  return (zone: Graphics, location: number | "bar") => {
+    const valid = moves.filter((m) =>
+      location === "bar" ? m.from_bar : m.from_point === location,
+    );
+    if (!valid.length) return;
+    zone.cursor = "grab";
+    zone.on("pointerdown", (e: FederatedPointerEvent) => {
+      const source = tops.get(location);
+      if (!source || drag || e.button !== 0) return;
+      const targets = valid.map((move) => {
+        const g = geos.find((p) => p.number === move.to_point);
+        const area = g
+          ? new Rectangle(g.x - 3, g.y, POINT_W, g.h)
+          : new Rectangle(SIDE_X, BOARD_Y, SIDE - 16, BOARD_H);
+        return { area, move };
+      });
+      drag = { source, targets, id: e.pointerId, x: e.global.x, y: e.global.y };
+    });
+  };
+}
+
 function dieRotation(value: number): number {
   return ((value % 5) - 2) * 0.045;
 }
@@ -196,15 +327,18 @@ function borneOffAnchor(player: PlayerColor, flipBoard: boolean): LocCoord {
   // BLACK into the top tray. Flip swaps the two trays' owners.
   const whiteInBottom = !flipBoard;
   const isBottom = (player === "WHITE") === whiteInBottom;
-  const cy = isBottom
-    ? BOARD_Y + ROW_H + 20 + (ROW_H - 10) / 2
-    : BOARD_Y + (ROW_H - 10) / 2;
+  const cy = isBottom ? BOARD_Y + ROW_H + 20 + (ROW_H - 10) / 2 : BOARD_Y + (ROW_H - 10) / 2;
   return { x: cx, y: cy };
 }
 
 function moveAnchors(
   geos: PointGeometry[],
-  move: { from_point: number | null; to_point: number | null; from_bar: boolean; to_borne_off: boolean },
+  move: {
+    from_point: number | null;
+    to_point: number | null;
+    from_bar: boolean;
+    to_borne_off: boolean;
+  },
   player: PlayerColor,
   flipBoard: boolean,
 ): { from: LocCoord; to: LocCoord } | null {
@@ -240,17 +374,23 @@ function drawArrow(
   const cy = (from.y + to.y) / 2 + py * lift * curveSign;
 
   const glow = new Graphics();
-  glow.moveTo(from.x, from.y).quadraticCurveTo(cx, cy, to.x, to.y)
+  glow
+    .moveTo(from.x, from.y)
+    .quadraticCurveTo(cx, cy, to.x, to.y)
     .stroke({ color: ARROW_GOLD_GLOW, width: 12, alpha: 0.35 });
   parent.addChild(glow);
 
   const shaft = new Graphics();
-  shaft.moveTo(from.x, from.y).quadraticCurveTo(cx, cy, to.x, to.y)
+  shaft
+    .moveTo(from.x, from.y)
+    .quadraticCurveTo(cx, cy, to.x, to.y)
     .stroke({ color: ARROW_GOLD, width: 6, alpha: 0.95 });
   parent.addChild(shaft);
 
   const edge = new Graphics();
-  edge.moveTo(from.x, from.y).quadraticCurveTo(cx, cy, to.x, to.y)
+  edge
+    .moveTo(from.x, from.y)
+    .quadraticCurveTo(cx, cy, to.x, to.y)
     .stroke({ color: ARROW_GOLD_EDGE, width: 2, alpha: 0.65 });
   parent.addChild(edge);
 
@@ -263,18 +403,20 @@ function drawArrow(
   const headWidth = 12;
   const baseX = to.x - ux * headLen;
   const baseY = to.y - uy * headLen;
-  const leftX = baseX + (-uy) * headWidth;
-  const leftY = baseY + (ux) * headWidth;
-  const rightX = baseX - (-uy) * headWidth;
-  const rightY = baseY - (ux) * headWidth;
+  const leftX = baseX + -uy * headWidth;
+  const leftY = baseY + ux * headWidth;
+  const rightX = baseX - -uy * headWidth;
+  const rightY = baseY - ux * headWidth;
   const head = new Graphics();
-  head.poly([to.x, to.y, leftX, leftY, rightX, rightY])
+  head
+    .poly([to.x, to.y, leftX, leftY, rightX, rightY])
     .fill({ color: ARROW_GOLD, alpha: 0.98 })
     .stroke({ color: ARROW_GOLD_EDGE, width: 1.5, alpha: 0.85 });
   parent.addChild(head);
 
   const dot = new Graphics();
-  dot.circle(from.x, from.y, 5)
+  dot
+    .circle(from.x, from.y, 5)
     .fill({ color: ARROW_GOLD, alpha: 0.95 })
     .stroke({ color: ARROW_GOLD_EDGE, width: 1.5, alpha: 0.85 });
   parent.addChild(dot);
@@ -302,6 +444,9 @@ export default function BackgammonPixiBoard({
   canDouble,
   canAnalyze,
   submitLabel,
+  draggableMoves,
+  mover,
+  onDropMove,
   onPointClick,
   onBarClick,
   onBearOffClick,
@@ -309,8 +454,11 @@ export default function BackgammonPixiBoard({
   onAction,
   bestArrows = null,
   arrowsVisible = true,
-  replayKey = 0,
-  replayMove = null,
+  flight,
+  fastForward,
+  onLand,
+  rollId,
+  rolling,
   flipBoard = false,
   isOpeningRoll = false,
   scoreWhite,
@@ -320,16 +468,22 @@ export default function BackgammonPixiBoard({
 }: Props) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const shellRef = useRef<HTMLDivElement | null>(null);
+  const [ready, setReady] = useState(false);
   const appRef = useRef<Application | null>(null);
   const rootRef = useRef<Container | null>(null);
   const overlayRef = useRef<Container | null>(null);
   const replayRef = useRef<Container | null>(null);
+  const diceRef = useRef<Container | null>(null);
+  // A second tap can change the speed without restarting the current arc.
+  const playbackRef = useRef({ onLand, fastForward });
+  useLayoutEffect(() => {
+    playbackRef.current = { onLand, fastForward };
+  });
   const geometries = useMemo(() => pointGeometry(flipBoard), [flipBoard]);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   const fullscreenTarget = useCallback((): HTMLElement | null => {
-    return shellRef.current?.closest(".board-shell") as HTMLElement | null
-      ?? shellRef.current;
+    return (shellRef.current?.closest(".board-shell") as HTMLElement | null) ?? shellRef.current;
   }, []);
 
   const enterFullscreen = useCallback(() => {
@@ -418,36 +572,40 @@ export default function BackgammonPixiBoard({
     const app = new Application();
     appRef.current = app;
 
-    void app.init({
-      width: WIDTH,
-      height: HEIGHT,
-      antialias: true,
-      backgroundAlpha: 0,
-      resolution: Math.min(window.devicePixelRatio || 1, 2),
-      autoDensity: true,
-    }).then(() => {
-      initialized = true;
-      if (destroyed || !hostRef.current) {
-        try {
-          app.destroy();
-        } catch {
-          // Pixi can race React dev remount cleanup while init is settling.
+    void app
+      .init({
+        width: WIDTH,
+        height: HEIGHT,
+        antialias: true,
+        backgroundAlpha: 0,
+        resolution: Math.min(window.devicePixelRatio || 1, 2),
+        autoDensity: true,
+        autoStart: false,
+      })
+      .then(() => {
+        initialized = true;
+        if (destroyed || !hostRef.current) {
+          try {
+            app.destroy();
+          } catch {
+            // Pixi can race React dev remount cleanup while init is settling.
+          }
+          return;
         }
-        return;
-      }
-      app.canvas.className = "pixi-board-canvas";
-      hostRef.current.appendChild(app.canvas);
-      const root = new Container();
-      const overlay = new Container();
-      const replay = new Container();
-      app.stage.addChild(root);
-      app.stage.addChild(overlay);
-      app.stage.addChild(replay);
-      rootRef.current = root;
-      overlayRef.current = overlay;
-      replayRef.current = replay;
-      draw();
-    });
+        app.canvas.className = "pixi-board-canvas";
+        hostRef.current.appendChild(app.canvas);
+        const root = new Container();
+        const overlay = new Container();
+        const replay = new Container();
+        overlay.eventMode = replay.eventMode = "none";
+        app.stage.addChild(root);
+        app.stage.addChild(overlay);
+        app.stage.addChild(replay);
+        rootRef.current = root;
+        overlayRef.current = overlay;
+        replayRef.current = replay;
+        setReady(true);
+      });
 
     return () => {
       destroyed = true;
@@ -465,10 +623,13 @@ export default function BackgammonPixiBoard({
     };
   }, []);
 
-  useEffect(() => {
-    draw();
+  useLayoutEffect(() => {
+    if (ready) draw();
   }, [
+    ready,
     board,
+    draggableMoves,
+    mover,
     canSwapDice,
     canRoll,
     canSubmit,
@@ -486,58 +647,28 @@ export default function BackgammonPixiBoard({
     joinCode,
   ]);
 
-  useEffect(() => {
-    if (!replayKey) return;
+  useLayoutEffect(() => {
     const app = appRef.current;
     const layer = replayRef.current;
-    const source = replayMove ?? bestArrows;
-    if (!app || !layer || !source || source.moves.length === 0) return;
-    const moves = source.moves;
-    const player = source.player;
-    const perMove = motion.arrowDrawMs;
-    const easing = (t: number) => 1 - Math.pow(1 - t, 3);
+    if (!ready || !app || !layer || !flight) return;
+    return playFlight(
+      layer,
+      flight,
+      (slot, owner) => slotAnchor(geometries, slot, owner, flipBoard),
+      () => app.render(),
+      () => playbackRef.current.onLand(),
+      () => playbackRef.current.fastForward,
+    );
+  }, [ready, flight, geometries, flipBoard]);
 
-    let moveIdx = 0;
-    let elapsed = 0;
-    let cancelled = false;
-
-    const tick = (ticker: { deltaMS: number }) => {
-      if (cancelled) return;
-      elapsed += ticker.deltaMS;
-      while (moveIdx < moves.length && elapsed >= perMove) {
-        elapsed -= perMove;
-        moveIdx += 1;
-      }
-      layer.removeChildren();
-      if (moveIdx >= moves.length) {
-        try { app.ticker.remove(tick); } catch {}
-        return;
-      }
-      const move = moves[moveIdx];
-      const anchors = moveAnchors(geometries, move, player, flipBoard);
-      if (!anchors) return;
-      const t01 = easing(Math.min(1, elapsed / perMove));
-      const x = anchors.from.x + (anchors.to.x - anchors.from.x) * t01;
-      const y = anchors.from.y + (anchors.to.y - anchors.from.y) * t01;
-      const trail = new Graphics();
-      trail.moveTo(anchors.from.x, anchors.from.y).lineTo(x, y)
-        .stroke({ color: ARROW_GOLD, width: 4, alpha: 0.45 });
-      layer.addChild(trail);
-      drawCheckerStone(layer, x, y, 22, player);
-      const ring = new Graphics();
-      ring.circle(x, y, 26).stroke({ color: ARROW_GOLD, width: 2, alpha: 0.7 });
-      layer.addChild(ring);
-    };
-
-    app.ticker.add(tick);
-    return () => {
-      cancelled = true;
-      try { app.ticker.remove(tick); } catch {}
-      if (replayRef.current) {
-        replayRef.current.removeChildren();
-      }
-    };
-  }, [replayKey, replayMove, bestArrows, geometries, flipBoard]);
+  useLayoutEffect(() => {
+    const app = appRef.current;
+    if (!ready || !app || !rollId) return;
+    return tossDice(
+      () => diceRef.current,
+      () => app.render(),
+    );
+  }, [ready, rollId]);
 
   const drawAction = (
     root: Container,
@@ -549,9 +680,14 @@ export default function BackgammonPixiBoard({
     fill: number = palette.btnDefault,
   ) => {
     const button = new Graphics();
-    button.roundRect(x, y, 72, 46, 8)
+    button
+      .roundRect(x, y, 72, 46, 8)
       .fill({ color: fill, alpha: enabled ? 1 : alpha.buttonDisabled })
-      .stroke({ color: palette.btnDefaultEdge, width: stroke.buttonWidth, alpha: alpha.strokeButton });
+      .stroke({
+        color: palette.btnDefaultEdge,
+        width: stroke.buttonWidth,
+        alpha: alpha.strokeButton,
+      });
     button.eventMode = enabled ? "static" : "none";
     button.cursor = enabled ? "pointer" : "default";
     button.hitArea = new Rectangle(x, y, 72, 46);
@@ -559,7 +695,7 @@ export default function BackgammonPixiBoard({
       button.on("pointerup", () => onAction(action));
     }
     root.addChild(button);
-    addText(root, label, x + 10, y + 14, 14, palette.textOnRail);
+    addText(root, label, x + 36, y + 23, 14, palette.textOnRail).anchor.set(0.5);
   };
 
   /** Big pill-shaped action button — used for the primary "what to do next"
@@ -576,7 +712,8 @@ export default function BackgammonPixiBoard({
     const W = 150;
     const H = 70;
     const button = new Graphics();
-    button.roundRect(x, y, W, H, 35)
+    button
+      .roundRect(x, y, W, H, 35)
       .fill({ color: fill, alpha: 1 })
       .stroke({ color: palette.btnDefaultEdge, width: 3, alpha: alpha.strokeButton });
     button.eventMode = "static";
@@ -584,17 +721,13 @@ export default function BackgammonPixiBoard({
     button.hitArea = new Rectangle(x, y, W, H);
     button.on("pointerup", () => onAction(action));
     root.addChild(button);
-    // Centre the label inside the pill. We approximate text width as
-    // 14 px per char at fontSize 28 — close enough for our 3-5 letter labels.
-    const fontSize = 28;
-    const approxWidth = label.length * (fontSize * 0.55);
-    addText(root, label, x + (W - approxWidth) / 2, y + (H - fontSize) / 2 - 2, fontSize, palette.textOnRail);
+    addText(root, label, x + W / 2, y + H / 2, 26, palette.textOnRail).anchor.set(0.5);
   };
 
   const drawArrowOverlay = () => {
     const overlay = overlayRef.current;
     if (!overlay) return;
-    overlay.removeChildren();
+    overlay.removeChildren().forEach((child) => child.destroy({ children: true }));
     if (!bestArrows || !arrowsVisible) return;
     const moves = bestArrows.moves;
     const total = moves.length;
@@ -607,31 +740,59 @@ export default function BackgammonPixiBoard({
 
   const draw = () => {
     const app = appRef.current;
-    const root = rootRef.current;
-    if (!app || !root) {
+    const base = rootRef.current;
+    if (!app || !base) {
       return;
     }
 
-    root.removeChildren();
+    base.removeChildren().forEach((child) => child.destroy({ children: true }));
+    const root = base.addChild(new Container());
+    const tops = new Map<number | "bar", Container>();
+    const dragLayer = new Container();
+    dragLayer.eventMode = "none";
+    const bindDrag = enableDrag(
+      root,
+      dragLayer,
+      tops,
+      geometries,
+      draggableMoves,
+      mover,
+      onDropMove,
+      () => app.render(),
+    );
 
     const bg = new Graphics();
-    bg.rect(0, 0, WIDTH, HEIGHT).fill(palette.frameOuter);
-    bg.rect(FRAME, FRAME, WIDTH - FRAME * 2, HEIGHT - FRAME * 2)
-      .fill(woodGrad(HEIGHT - FRAME * 2))
-      .stroke({ color: palette.frameWoodEdge, width: stroke.frameWoodWidth });
+    bg.rect(0, 0, WIDTH, HEIGHT).fill(woodGrad);
+    // Fine walnut grain and a double brass inlay around the case.
+    for (let i = 0; i < 120; i++) {
+      const y = i * 6;
+      bg.moveTo(0, y)
+        .bezierCurveTo(470, y + Math.sin(i) * 14, 790, y - 8, WIDTH, y + 2)
+        .stroke({ color: i % 3 ? 0x2e0e00 : 0xffbf74, alpha: 0.14, width: 1 + (i % 3) });
+    }
+    for (const inset of [9, 14]) {
+      bg.roundRect(inset, inset, WIDTH - 2 * inset, HEIGHT - 2 * inset, 10).stroke({
+        color: palette.frameInlay,
+        width: inset === 9 ? 2.5 : 1,
+        alpha: 0.86,
+      });
+    }
     root.addChild(bg);
 
     const felt = new Graphics();
-    felt.rect(BOARD_X, BOARD_Y, BOARD_W, BOARD_H)
-      .fill(feltGrad(BOARD_H))
+    felt
+      .rect(BOARD_X, BOARD_Y, BOARD_W, BOARD_H)
+      .fill(feltGrad)
       .stroke({ color: palette.frameInnerEdge, width: stroke.feltEdgeWidth });
-    felt.rect(BOARD_X - 4, BOARD_Y - 4, BOARD_W + 8, BOARD_H + 8)
+    felt
+      .rect(BOARD_X - 4, BOARD_Y - 4, BOARD_W + 8, BOARD_H + 8)
       .stroke({ color: palette.frameInlay, width: stroke.inlay, alpha: 0.85 });
     root.addChild(felt);
 
     const rail = new Graphics();
-    rail.rect(FRAME, FRAME, RAIL - 12, BOARD_H)
-      .fill(woodGrad(BOARD_H))
+    rail
+      .rect(FRAME, FRAME, RAIL - 12, BOARD_H)
+      .fill(woodGrad)
       .stroke({ color: palette.railEdge, width: stroke.railEdgeWidth });
     root.addChild(rail);
     drawAction(root, "MENU", FRAME + 10, FRAME + 18, true, "menu", palette.btnMenu);
@@ -646,7 +807,8 @@ export default function BackgammonPixiBoard({
       const chipW = RAIL - 24;
       const chipH = 80;
       const chip = new Graphics();
-      chip.roundRect(chipX, chipY, chipW, chipH, 8)
+      chip
+        .roundRect(chipX, chipY, chipW, chipH, 8)
         .fill({ color: 0x1c0e04, alpha: 0.55 })
         .stroke({ color: palette.frameInlay, width: 1.5, alpha: 0.85 });
       root.addChild(chip);
@@ -666,19 +828,42 @@ export default function BackgammonPixiBoard({
       const codeW = RAIL - 24;
       const codeH = 60;
       const codeChip = new Graphics();
-      codeChip.roundRect(codeX, codeY, codeW, codeH, 8)
-        .fill({ color: palette.btnRoll, alpha: 0.95 })
+      codeChip
+        .roundRect(codeX, codeY, codeW, codeH, 8)
+        .fill({ color: palette.triangleLightBottom, alpha: 0.95 })
         .stroke({ color: palette.frameInlay, width: 1.5, alpha: 0.95 });
       root.addChild(codeChip);
       addText(root, "CODE", codeX + 16, codeY + 6, 11, palette.textOnRail);
-      addText(root, joinCode, codeX + 8, codeY + 24, 22, palette.textOnRail, "bold");
+      const code = addText(root, joinCode, codeX + codeW / 2, codeY + 25, 15, palette.textOnRail);
+      code.anchor.x = 0.5;
+      code.scale.set(Math.min(1, (codeW - 6) / code.width));
     }
 
     const sideX = SIDE_X;
     const trayWidth = SIDE - 16;
     const side = new Graphics();
-    drawRoundedRect(side, sideX, BOARD_Y, trayWidth, ROW_H - 10, 10, palette.trayTopFill, 1, palette.trayTopEdge);
-    drawRoundedRect(side, sideX, BOARD_Y + ROW_H + 20, trayWidth, ROW_H - 10, 10, palette.trayBottomFill, 1, palette.trayBottomEdge);
+    drawRoundedRect(
+      side,
+      sideX,
+      BOARD_Y,
+      trayWidth,
+      ROW_H - 10,
+      10,
+      palette.trayTopFill,
+      1,
+      palette.trayTopEdge,
+    );
+    drawRoundedRect(
+      side,
+      sideX,
+      BOARD_Y + ROW_H + 20,
+      trayWidth,
+      ROW_H - 10,
+      10,
+      palette.trayBottomFill,
+      1,
+      palette.trayBottomEdge,
+    );
     side.eventMode = "static";
     side.cursor = "pointer";
     side.hitArea = new Rectangle(sideX, BOARD_Y, trayWidth, BOARD_H);
@@ -689,42 +874,40 @@ export default function BackgammonPixiBoard({
     // discs (lying on their side, like coins on edge) stacked from the
     // bottom of the tray upward. Matches real-life bearoff trays and the
     // Lord-of-the-Board / Backgammon NJ visual.
-    const trayDiscW = trayWidth * 0.78;
     const trayDiscH = 8;
-    const trayDiscStep = trayDiscH + 1;
     const trayCx = sideX + trayWidth / 2;
-    const drawBearOffStack = (player: PlayerColor, count: number, trayTop: number, trayHeight: number) => {
+    const drawBearOffStack = (player: PlayerColor, count: number, trayTop: number) => {
       const labelY = trayTop + 4;
-      addText(root, `${player === "WHITE" ? "W" : "B"} ${count}`, trayCx - 12, labelY, 11, palette.textOnTray);
+      addText(
+        root,
+        `${player === "WHITE" ? "W" : "B"} ${count}`,
+        trayCx - 12,
+        labelY,
+        11,
+        palette.textOnTray,
+      );
       if (count <= 0) return;
       const isWhite = player === "WHITE";
       const fillColor = isWhite ? palette.whiteFaceMid : palette.blackFaceMid;
       const topColor = isWhite ? palette.whiteFaceTop : palette.blackFaceTop;
       const edgeColor = isWhite ? palette.whiteEdge : palette.blackEdge;
-      // Maximum discs that fit between the label and the bottom of the tray.
-      // Keep ~16px under the label for the count text and 4px of padding at
-      // the bottom of the tray.
-      const stackTopMargin = 22;
-      const stackBottomMargin = 6;
-      const maxFits = Math.max(
-        1,
-        Math.floor((trayHeight - stackTopMargin - stackBottomMargin) / trayDiscStep),
-      );
-      const visible = Math.min(count, maxFits);
-      // Stack grows upward from the bottom of the tray.
-      const baseY = trayTop + trayHeight - stackBottomMargin - trayDiscH / 2;
-      for (let i = 0; i < visible; i += 1) {
-        const cy = baseY - i * trayDiscStep;
+      for (let i = 0; i < count; i += 1) {
+        const { y: cy, radius } = slotAnchor(
+          geometries,
+          { location: "off", index: i },
+          player,
+          flipBoard,
+        );
         const disc = new Graphics();
         // Body of the disc — a thin ellipse with the player's mid colour.
         disc
-          .ellipse(trayCx, cy, trayDiscW / 2, trayDiscH / 2)
+          .ellipse(trayCx, cy, radius, trayDiscH / 2)
           .fill(fillColor)
           .stroke({ color: edgeColor, width: 1, alpha: 0.95 });
         // Highlight strip across the top to imply a 3D rim, so a stack of
         // 15 reads as separate discs rather than a single solid block.
         disc
-          .ellipse(trayCx, cy - trayDiscH * 0.18, trayDiscW * 0.42, trayDiscH * 0.18)
+          .ellipse(trayCx, cy - trayDiscH * 0.18, radius * 0.84, trayDiscH * 0.18)
           .fill({ color: topColor, alpha: 0.7 });
         root.addChild(disc);
       }
@@ -732,16 +915,16 @@ export default function BackgammonPixiBoard({
     const whiteInBottomTray = !flipBoard;
     const topTrayY = BOARD_Y;
     const bottomTrayY = BOARD_Y + ROW_H + 20;
-    const trayH = ROW_H - 10;
     const whiteTrayY = whiteInBottomTray ? bottomTrayY : topTrayY;
     const blackTrayY = whiteInBottomTray ? topTrayY : bottomTrayY;
-    drawBearOffStack("WHITE", board?.borneOff.WHITE ?? 0, whiteTrayY, trayH);
-    drawBearOffStack("BLACK", board?.borneOff.BLACK ?? 0, blackTrayY, trayH);
+    drawBearOffStack("WHITE", board?.borneOff.WHITE ?? 0, whiteTrayY);
+    drawBearOffStack("BLACK", board?.borneOff.BLACK ?? 0, blackTrayY);
 
     const barX = BAR_X;
     const bar = new Graphics();
-    bar.roundRect(barX, BOARD_Y + 22, BAR, BOARD_H - 44, 10)
-      .fill(barGrad(BOARD_H - 44))
+    bar
+      .roundRect(barX, BOARD_Y + 22, BAR, BOARD_H - 44, 10)
+      .fill(barGrad)
       .stroke({
         color: board?.legalBar ? palette.barEdgeLegal : palette.barEdgeIdle,
         width: board?.legalBar ? stroke.barLegal : stroke.barIdle,
@@ -749,146 +932,135 @@ export default function BackgammonPixiBoard({
     bar.eventMode = board?.legalBar || board?.selectedBar ? "static" : "none";
     bar.cursor = board?.legalBar ? "pointer" : "default";
     bar.hitArea = new Rectangle(barX, BOARD_Y + 22, BAR, BOARD_H - 44);
+    bindDrag(bar, "bar");
     bar.on("pointerup", onBarClick);
     if (board?.selectedBar) {
-      bar.roundRect(barX + 4, BOARD_Y + 26, BAR - 8, BOARD_H - 52, 8)
+      bar
+        .roundRect(barX + 4, BOARD_Y + 26, BAR - 8, BOARD_H - 52, 8)
         .stroke({ color: palette.barSelected, width: 3, alpha: 0.85 });
     }
     root.addChild(bar);
-    addText(root, "BAR", barX + 17, BOARD_Y + BOARD_H / 2 - 12, 20, palette.textOnBar);
 
-    // Visible bar checkers stacked toward each player's home: WHITE in the
-    // half closer to WHITE's home (lower in default view, upper when flipped),
-    // BLACK in the opposite half. Stack from the inside edge outward.
-    // Match the point-checker size (28-cap), capped by the bar's interior so
-    // the checker never overflows the bar walls (BAR is now 44px wide).
-    const barCheckerR = Math.min(28, BAR / 2 - 2);
-    const barCheckerStep = barCheckerR * 1.05;
-    const barCx = barX + BAR / 2;
-    const drawBarStack = (player: PlayerColor, count: number) => {
-      if (count <= 0) return;
-      const whiteAtLowerHalf = !flipBoard;
-      const isLower = (player === "WHITE") === whiteAtLowerHalf;
+    const drawStack = (location: number | "bar", player: PlayerColor, count: number) => {
       const visible = Math.min(count, 6);
-      // Anchor near the inside edge of each half (closer to the bar text),
-      // then stack outward toward the player's home. Offset is `radius +
-      // small gap` so the first checker clears the centred BAR label.
-      const startY = isLower
-        ? BOARD_Y + BOARD_H / 2 + barCheckerR + 8
-        : BOARD_Y + BOARD_H / 2 - barCheckerR - 8;
-      const dirY = isLower ? 1 : -1;
-      for (let i = 0; i < visible; i += 1) {
-        const cy = startY + dirY * i * barCheckerStep;
-        drawCheckerStone(root, barCx, cy, barCheckerR, player);
-      }
-      if (count > 6) {
-        const overflowY = startY + dirY * (visible * barCheckerStep);
-        addText(root, `+${count - 6}`, barCx - 8, overflowY - 8, 11, palette.textOnBar);
+      for (let index = 0; index < visible; index++) {
+        const { x, y, radius } = slotAnchor(geometries, { location, index }, player, flipBoard);
+        const stone = drawCheckerStone(root, x, y, radius, player);
+        if (player === mover) tops.set(location, stone);
+        if (index === visible - 1 && count > visible) {
+          root.addChild(
+            new Graphics().circle(x, y, 15).fill(0x193835).stroke({ color: 0xffda8c, width: 2 }),
+          );
+          addText(root, String(count), x, y, 18, 0xffffff).anchor.set(0.5);
+        }
       }
     };
-    drawBarStack("WHITE", board?.bar.WHITE ?? 0);
-    drawBarStack("BLACK", board?.bar.BLACK ?? 0);
+    drawStack("bar", "WHITE", board?.bar.WHITE ?? 0);
+    drawStack("bar", "BLACK", board?.bar.BLACK ?? 0);
 
     for (const geometry of geometries) {
       const pointState = board?.points[geometry.number - 1];
       const point = new Graphics();
-      point.rect(geometry.x, geometry.y, geometry.w, geometry.h)
-        .fill({ color: palette.pointZoneFill, alpha: alpha.pointZoneFill })
-        .stroke({ color: palette.pointZoneEdge, width: stroke.pointZoneWidth, alpha: alpha.pointZoneEdge });
       // Always interactive: lets the parent handler decide legality and
       // surface a visible error for illegal taps (otherwise silent failures
       // when legal-moves haven't loaded look like "tap does nothing").
       point.eventMode = "static";
       const isLegalPoint = Boolean(
-        pointState && (
-          board?.legalSources.has(geometry.number) ||
+        pointState &&
+        (board?.legalSources.has(geometry.number) ||
           board?.legalDestinations.has(geometry.number) ||
-          board?.selectedPoint === geometry.number
-        )
+          board?.selectedPoint === geometry.number),
       );
       point.cursor = isLegalPoint ? "pointer" : "default";
       point.hitArea = new Rectangle(geometry.x, geometry.y, geometry.w, geometry.h);
+      bindDrag(point, geometry.number);
       point.on("pointerup", () => onPointClick(geometry.number));
       root.addChild(point);
 
       const triangle = new Graphics();
-      const grad = geometry.colorAlt ? triDarkGrad(geometry.h) : triLightGrad(geometry.h);
+      const grad = geometry.colorAlt ? triDarkGrad : triLightGrad;
       if (geometry.orientation === "down") {
         triangle.poly([
-          geometry.x + 4, geometry.y,
-          geometry.x + geometry.w - 4, geometry.y,
-          geometry.x + geometry.w / 2, geometry.y + geometry.h - 8,
+          geometry.x + 4,
+          geometry.y,
+          geometry.x + geometry.w - 4,
+          geometry.y,
+          geometry.x + geometry.w / 2,
+          geometry.y + geometry.h - 26,
         ]);
       } else {
         triangle.poly([
-          geometry.x + geometry.w / 2, geometry.y + 8,
-          geometry.x + 4, geometry.y + geometry.h,
-          geometry.x + geometry.w - 4, geometry.y + geometry.h,
+          geometry.x + geometry.w / 2,
+          geometry.y + 26,
+          geometry.x + 4,
+          geometry.y + geometry.h,
+          geometry.x + geometry.w - 4,
+          geometry.y + geometry.h,
         ]);
       }
-      triangle.fill(grad);
+      triangle.fill(grad).stroke({ color: 0x69371e, width: 1.5, alpha: 0.72, join: "round" });
       root.addChild(triangle);
 
-      const isLegal = board?.legalSources.has(geometry.number) || board?.legalDestinations.has(geometry.number);
+      const isLegal =
+        board?.legalSources.has(geometry.number) || board?.legalDestinations.has(geometry.number);
       const isSelected = board?.selectedPoint === geometry.number;
       if (isLegal || isSelected) {
         const glow = new Graphics();
-        glow.roundRect(geometry.x, geometry.y, geometry.w, geometry.h, 8)
-          .stroke({
-            color: isSelected ? palette.glowSelected : palette.glowLegal,
-            width: isSelected ? stroke.glowSelected : stroke.glowLegal,
-            alpha: alpha.glow,
-          });
+        glow.roundRect(geometry.x, geometry.y, geometry.w, geometry.h, 8).stroke({
+          color: isSelected ? palette.glowSelected : palette.glowLegal,
+          width: isSelected ? stroke.glowSelected : stroke.glowLegal,
+          alpha: alpha.glow,
+        });
         root.addChild(glow);
       }
 
-      if (board?.bestSources.has(geometry.number) || board?.bestDestinations.has(geometry.number)) {
-        const mark = new Graphics();
-        mark.circle(geometry.x + 14, geometry.y + 14, 7)
-          .fill(palette.bestMarkFill)
-          .stroke({ color: palette.bestMarkEdge, width: 1 });
-        root.addChild(mark);
-      }
-      if (board?.yourSources.has(geometry.number) || board?.yourDestinations.has(geometry.number)) {
-        const mark = new Graphics();
-        mark.circle(geometry.x + geometry.w - 14, geometry.y + 14, 7)
-          .fill(palette.yourMarkFill)
-          .stroke({ color: palette.yourMarkEdge, width: 1 });
-        root.addChild(mark);
-      }
-
-      addText(root, `P${geometry.number}`, geometry.x + 7, geometry.y + 5, 13, palette.textPointLabel);
-
-      if (pointState?.owner && pointState.count > 0) {
-        // Checker fills ~88% of the point's width (was ~72%) so they read as
-        // tappable on phone and visually match Lord-of-the-Board proportions.
-        // Stack overlap tightened from 1.25× to 1.05× radius so a 6+ stack
-        // still fits in the point's vertical space.
-        const radius = Math.min(28, geometry.w * 0.44);
-        const stackStep = radius * 1.05;
-        const visible = Math.min(pointState.count, 6);
-        for (let i = 0; i < visible; i += 1) {
-          const cx = geometry.x + geometry.w / 2;
-          const cy = geometry.orientation === "down"
-            ? geometry.y + radius + 4 + i * stackStep
-            : geometry.y + geometry.h - radius - 4 - i * stackStep;
-          drawCheckerStone(root, cx, cy, radius, pointState.owner);
+      if (arrowsVisible && board) {
+        // Place both rows' markers near the tips, clear of the checker stacks.
+        const { number, x, y, w, h, orientation } = geometry;
+        const best = board.bestSources.has(number) || board.bestDestinations.has(number);
+        const yours = board.yourSources.has(number) || board.yourDestinations.has(number);
+        const markX = x + w / 2;
+        const markY = y + (orientation === "down" ? h - 14 : 14);
+        const offset = best && yours ? 10 : 0;
+        if (best) {
+          root.addChild(
+            new Graphics()
+              .circle(markX - offset, markY, 7)
+              .fill(palette.bestMarkFill)
+              .stroke({ color: palette.bestMarkEdge, width: 1 }),
+          );
         }
-        if (pointState.count > 6) {
-          addText(
-            root,
-            `+${pointState.count - 6}`,
-            geometry.x + geometry.w / 2 - 10,
-            geometry.y + geometry.h / 2 - 8,
-            14,
-            palette.textPointLabel,
+        if (yours) {
+          root.addChild(
+            new Graphics()
+              .circle(markX + offset, markY, 7)
+              .fill(palette.yourMarkFill)
+              .stroke({ color: palette.yourMarkEdge, width: 1 }),
           );
         }
       }
+
+      const label = addText(
+        root,
+        String(geometry.number),
+        geometry.x + geometry.w / 2,
+        geometry.orientation === "down" ? BOARD_Y + 10 : BOARD_Y + BOARD_H - 9,
+        17,
+        palette.textInk,
+      );
+      label.anchor.set(0.5);
+
+      if (pointState?.owner && pointState.count > 0) {
+        drawStack(geometry.number, pointState.owner, pointState.count);
+      }
     }
 
+    diceRef.current = null;
     if (board?.dice) {
-      const sz = 48;
+      const dice = new Container();
+      diceRef.current = dice;
+      root.addChild(dice);
+      const sz = 52;
       const dy = BOARD_Y + BOARD_H / 2 - sz / 2;
       const d1 = board.dice.die_1;
       const d2 = board.dice.die_2;
@@ -896,41 +1068,81 @@ export default function BackgammonPixiBoard({
         // One die on each half of the board, centered horizontally — each
         // player can see their own roll on their side. Per-half dice center:
         // left half between rail and bar, right half between bar and tray.
-        const leftCx  = BOARD_X + HALF_W / 2;
+        const leftCx = BOARD_X + HALF_W / 2;
         const rightCx = BOARD_X + HALF_W + BAR + GAP * 2 + HALF_W / 2;
-        drawDieFace(root, leftCx - sz / 2,  dy, sz, d1, false, dieRotation(d1), undefined);
-        drawDieFace(root, rightCx - sz / 2, dy, sz, d2, false, dieRotation(d2 + 1), undefined);
+        drawDieFace(
+          dice,
+          leftCx - sz / 2,
+          dy,
+          sz,
+          d1,
+          board.activeDie === d1,
+          dieRotation(d1),
+          canSwapDice ? onSwapDice : undefined,
+        );
+        drawDieFace(
+          dice,
+          rightCx - sz / 2,
+          dy,
+          sz,
+          d2,
+          board.activeDie === d2,
+          dieRotation(d2 + 1),
+          canSwapDice ? onSwapDice : undefined,
+        );
       } else {
-        const dx = BOARD_X + BOARD_W / 2 - 56;
-        drawDieFace(root, dx,            dy, sz, d1, board.activeDie === d1, dieRotation(d1), canSwapDice ? onSwapDice : undefined);
-        drawDieFace(root, dx + sz + 16,  dy, sz, d2, board.activeDie === d2, dieRotation(d2 + 1), canSwapDice ? onSwapDice : undefined);
+        const dx = BOARD_X + HALF_W / 2 - sz - 8;
+        drawDieFace(
+          dice,
+          dx,
+          dy,
+          sz,
+          d1,
+          board.activeDie === d1,
+          dieRotation(d1),
+          canSwapDice ? onSwapDice : undefined,
+        );
+        drawDieFace(
+          dice,
+          dx + sz + 16,
+          dy,
+          sz,
+          d2,
+          board.activeDie === d2,
+          dieRotation(d2 + 1),
+          canSwapDice ? onSwapDice : undefined,
+        );
       }
     }
 
-    // Right-side primary button — show ONE big pill at a time for whatever
-    // the next user action is (ROLL → DONE/PASS → UNDO). Matches the
-    // Lord-of-the-Board / Backgammon NJ convention where the next action is
-    // always obvious and always tappable. Doubling stays as a small
-    // secondary button above when available.
     const bigBtnX = BOARD_X + BOARD_W - 158;
     const bigBtnY = BOARD_Y + BOARD_H / 2 - 35;
-    if (canDouble) {
+    if (canDouble && matchLength !== 1) {
       drawAction(root, "DBL", bigBtnX + 36, bigBtnY - 60, true, "double", palette.btnDouble);
     }
-    if (canRoll) {
-      drawBigAction(root, "ROLL", bigBtnX, bigBtnY, "roll", palette.btnRoll);
-    } else if (canSubmit) {
+    if (canSubmit) {
       drawBigAction(root, submitLabel, bigBtnX, bigBtnY, "done", palette.btnSubmit);
     } else if (canUndo) {
       drawBigAction(root, "UNDO", bigBtnX, bigBtnY, "undo", palette.btnUndoRight);
     }
 
+    // Pixi lets passive children inherit an interactive parent's hit test.
+    // Route presses through the stone, point art and labels to the actual
+    // zone underneath them. Dice have their own interactive children.
+    for (const child of root.children) {
+      if (child.eventMode !== "static" && child !== diceRef.current) child.eventMode = "none";
+    }
+    root.addChild(dragLayer);
     drawArrowOverlay();
+    app.render();
   };
 
   return (
     <div ref={shellRef} className="pixi-board-shell">
       <div ref={hostRef} className="pixi-board-host" />
+      {(canRoll || rolling) && (
+        <RollButton onBoard rolling={rolling} disabled={!canRoll} onRoll={() => onAction("roll")} />
+      )}
       <button
         type="button"
         className="pixi-fullscreen-button"

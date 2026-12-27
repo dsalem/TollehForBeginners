@@ -94,7 +94,10 @@ export function adaptBoardForRenderer(args: {
     if (move.from_bar) {
       legalBar = true;
     }
-    if (!move.to_borne_off && move.to_point !== null) {
+    const selected = args.selectedSource;
+    const matches = selected?.kind === "bar" ? move.from_bar :
+      selected?.kind === "point" && selected.point === move.from_point;
+    if (matches && !move.to_borne_off && move.to_point !== null) {
       legalDestinations.add(move.to_point);
     }
   }

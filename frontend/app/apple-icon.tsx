@@ -9,6 +9,8 @@ import { ImageResponse } from "next/og";
 // Satori (the rasterizer behind ImageResponse) supports this CSS subset
 // reliably, no SVG required.
 
+// Avoid Windows file-URL failures in the Node OG font loader.
+export const runtime = "edge";
 export const size = { width: 180, height: 180 };
 export const contentType = "image/png";
 

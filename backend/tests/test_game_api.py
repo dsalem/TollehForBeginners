@@ -199,6 +199,10 @@ def test_move_endpoint_accepts_pass_when_no_legal_moves_exist() -> None:
 
 
 def test_vs_computer_auto_plays_after_human_turn(monkeypatch) -> None:
+    # Start with White so we don't inherit a pending Black opening move
+    # with a real-time deadline before this test installs its fake clock.
+    opening = _dice_sequence(5, 2)
+    monkeypatch.setattr("backend.app.main.randint", lambda _a, _b: next(opening))
     create_response = client.post("/games", json={"mode": "VS_COMPUTER"})
     game_id = create_response.json()["game_id"]
     game = IN_MEMORY_GAMES[game_id]
@@ -290,7 +294,7 @@ def test_analysis_endpoint_accepts_explicit_dice_roll() -> None:
 
 
 def test_move_response_includes_post_move_analysis(monkeypatch) -> None:
-    create_response = client.post("/games", json={"mode": "LOCAL"})
+    create_response = client.post("/games", json={"mode": "LOCAL", "match_length": 5})
     game_id = create_response.json()["game_id"]
     game = IN_MEMORY_GAMES[game_id]
     game.current_turn = PlayerColor.WHITE
@@ -301,7 +305,10 @@ def test_move_response_includes_post_move_analysis(monkeypatch) -> None:
         dice_roll,
         player_color,
         deduplicate_final_states=True,
+        *,
+        win_only=False,
     ):
+        assert not win_only
         _ = board_state_before_move
         _ = deduplicate_final_states
         best_move = TurnMove(
@@ -514,8 +521,44 @@ def test_post_move_analysis_matches_equivalent_final_board_when_order_differs(
 
     post_move_analysis = move_response.json()["post_move_analysis"]
     assert post_move_analysis is not None
-    assert abs(post_move_analysis["your_equity"] - 0.11) < 1e-9
+    # In a one-point match 53% wins is +0.06, even for an equivalent move order.
+    assert abs(post_move_analysis["your_equity"] - 0.06) < 1e-9
     assert abs(post_move_analysis["equity_loss"] - 0.14) < 1e-9
+
+
+def test_one_point_review_does_not_penalize_backgammon_instead_of_gammon() -> None:
+    game_id = client.post("/games", json={"mode": "LOCAL", "match_length": 1}).json()["game_id"]
+    game = IN_MEMORY_GAMES[game_id]
+    game.current_turn = PlayerColor.WHITE
+    game.current_dice_roll = DiceRoll(5, 4)
+    board = BoardState.empty()
+    for point, count in {4: 2, 6: 5, 7: 1, 8: 2, 9: 1, 13: 1, 17: 2, 19: 1}.items():
+        board.points[point - 1] = Point(owner=PlayerColor.WHITE, checker_count=count)
+    board.points[23] = Point(owner=PlayerColor.BLACK, checker_count=1)
+    board.borne_off_counts[PlayerColor.BLACK] = 14
+    game.board_state = board
+
+    # Black bears off on any roll. Clearing 19 would save a backgammon,
+    # but all White plays have the same match result.
+    hints = client.post(f"/games/{game_id}/analysis").json()
+    assert len(hints["candidates"]) == 45
+    assert all(c["equity"] == c["evaluation"]["equity"] == -1 for c in hints["candidates"])
+    response = client.post(
+        f"/games/{game_id}/move",
+        json={
+            "player": "WHITE",
+            "dice_roll": {"die_1": 5, "die_2": 4},
+            "moves": [{"from_point": 9, "to_point": 4}, {"from_point": 8, "to_point": 4}],
+        },
+    )
+    assert response.status_code == 200
+    result = response.json()
+    feedback = result["post_move_analysis"]
+    assert feedback["best_win_probability"] == feedback["your_win_probability"] == 0
+    assert feedback["equity_loss"] == 0
+    assert feedback["classification"] == "GOOD"
+    assert feedback["explanation"] is None
+    assert result["move_history"][-1]["analysis_result"] == feedback
 
 
 def test_create_vs_computer_game_accepts_and_returns_difficulty() -> None:
@@ -971,3 +1014,68 @@ def test_post_game_review_is_returned_when_game_ends() -> None:
     assert "blunders" in review
     assert "total_equity_lost" in review
     assert "average_equity_loss" in review
+
+
+def test_online_cube_requires_the_right_participant() -> None:
+    host = client.post("/lobbies", json={"match_length": 3}).json()
+    guest = client.post(f"/lobbies/{host['lobby_code']}/join", json={}).json()
+    game = IN_MEMORY_GAMES[guest["game_id"]]
+    game.current_turn = PlayerColor.WHITE
+    game.current_dice_roll = None
+    route = f"/games/{game.game_id}/cube"
+    white = {"player_id": host["player_id"]}
+    black = {"player_id": guest["player_id"]}
+    offer = {"player": "WHITE"}
+    accept = {"player": "BLACK", "action": "accept"}
+
+    assert client.post(f"{route}/offer", json=offer).status_code == 400
+    assert client.post(f"{route}/offer", json=offer, params=black).status_code == 403
+    assert client.post(f"{route}/offer", json=offer, params=white).status_code == 200
+    assert client.post(f"{route}/respond", json=accept, params=white).status_code == 403
+    response = client.post(f"{route}/respond", json=accept, params=black)
+    assert response.status_code == 200
+    assert response.json()["cube_owner"] == "BLACK"
+    assert response.json()["cube_value"] == 2
+
+
+def test_compact_legal_moves_preserve_orders_bar_and_bear_off() -> None:
+    game_id = client.post("/games", json={"mode": "LOCAL"}).json()["game_id"]
+    game = IN_MEMORY_GAMES[game_id]
+    game.current_turn = PlayerColor.WHITE
+    path = f"/games/{game_id}/legal-moves"
+
+    def compare() -> list:
+        full = client.get(path)
+        compact = client.get(path, params={"compact": True})
+        sequences = compact.json()["sequences"]
+        assert sequences == [
+            [[step["from_point"], step["to_point"]] for step in turn["moves"]]
+            for turn in full.json()["moves"]
+        ]
+        assert len(compact.content) < len(full.content)
+        return sequences
+
+    game.current_dice_roll = DiceRoll(2, 2)
+    assert len(compare()) > 75
+    game.board_state = BoardState.empty()
+    game.board_state.bar_counts[PlayerColor.WHITE] = 1
+    game.current_dice_roll = DiceRoll(1, 2)
+    assert compare()[0][0][0] is None
+    game.board_state = BoardState.empty()
+    game.board_state.points[0] = Point(owner=PlayerColor.WHITE, checker_count=1)
+    assert compare() == [[[1, None]]]
+
+
+def test_stale_analysis_cannot_commit_after_turn_changes(monkeypatch) -> None:
+    game_id = client.post("/games", json={"mode": "LOCAL"}).json()["game_id"]
+    game = IN_MEMORY_GAMES[game_id]
+    play = client.get(f"/games/{game_id}/legal-moves").json()["moves"][0]
+    before = game.board_state.signature()
+
+    def invalidate_roll(**kwargs):
+        game.current_dice_roll = None
+
+    monkeypatch.setattr(main_module, "_build_post_move_analysis", invalidate_roll)
+    assert client.post(f"/games/{game_id}/move", json=play).status_code == 409
+    assert game.board_state.signature() == before
+    assert not game.turn_history
