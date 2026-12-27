@@ -306,6 +306,67 @@ legend span {
   margin-left: auto;
   text-transform: capitalize;
 }
+.scoreline .dice-summary {
+  padding: 6px 10px;
+  min-height: 34px;
+  font-size: 13px;
+  color: #f5dcac;
+  border-color: #e9bc7566;
+  background: #09282580;
+}
+.scoreline .dice-summary:enabled:hover {
+  color: #163833;
+}
+.pixi-board-shell button.rail-dice-report,
+.pixi-board-shell button.rail-dice-report:enabled:hover {
+  position: absolute;
+  left: 3%;
+  bottom: 11%;
+  width: 5.65%;
+  height: 10%;
+  min-height: 0;
+  padding: 0;
+  border-radius: 0.65cqw;
+  border-color: #e6bd79c9;
+  background: #512e19;
+  color: #fff0cc;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.38cqw;
+  font-size: 1.15cqw;
+  line-height: 1;
+  text-transform: uppercase;
+}
+.rail-dice-report svg {
+  width: 44%;
+  height: 35%;
+}
+.pixi-board-shell button.rail-dice-report:enabled:hover {
+  background: #855230;
+}
+.game-over-card .results-dice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 9px 10px;
+  margin-bottom: 10px;
+  gap: 8px;
+  font-size: 14px;
+  text-align: left;
+}
+.results-dice strong {
+  text-align: right;
+  font-size: 13px;
+}
+.results-dice[data-status="verified"] strong {
+  color: var(--green);
+}
+.results-dice[data-status="failed"] strong {
+  color: #a52819;
+}
 .scoreline i {
   width: 18px;
   height: 18px;
@@ -962,7 +1023,7 @@ legend span {
     font-size: 13px;
   }
 }
-@media (max-width: 560px), (max-height: 310px) {
+@media (max-width: 600px), (max-height: 310px) {
   .board-shell:has(.match-controls) {
     --review-height: calc(100px + env(safe-area-inset-bottom, 0px));
   }
@@ -973,6 +1034,15 @@ legend span {
   .turn-picker {
     flex-basis: 100%;
     justify-content: center;
+  }
+}
+@media (max-width: 380px) {
+  .match-controls > button {
+    padding-inline: 5px;
+    font-size: 12px;
+  }
+  .match-controls .review-keys {
+    display: none;
   }
 }
 .review-bar .primary {

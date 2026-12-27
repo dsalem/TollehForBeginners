@@ -4,7 +4,8 @@ import os
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import Enum
-from random import choice, choices, randint
+from random import choice, choices
+from secrets import SystemRandom
 from string import ascii_uppercase, digits
 from threading import RLock
 from time import monotonic
@@ -36,6 +37,8 @@ from .engine import (
     create_default_engine,
 )
 from . import stats_db
+from . import dice as fair_dice
+from .luck import LuckAnalysis, analyze_luck
 from .snapshots import SnapshotStore
 
 app = FastAPI(title="Backgammon API")
@@ -53,6 +56,9 @@ app.add_middleware(
 stats_db.init_db()
 SNAPSHOTS = SnapshotStore.configured()
 _restore_lock = RLock()
+_advancing: set[str] = set()
+# Compatibility for matches created before verification and old API clients.
+randint = SystemRandom().randint
 
 IN_MEMORY_GAMES: dict[str, GameState] = {}
 ONLINE_LOBBIES: dict[str, "OnlineLobby"] = {}
@@ -106,6 +112,7 @@ class OnlineLobby:
     match_length: int = 1
     guest_player_id: str | None = None
     game_id: str | None = None
+    dice_sequence: fair_dice.DiceSequence | None = None
 
 
 @dataclass
@@ -193,6 +200,7 @@ class CreateGameRequest(BaseModel):
     mode: GameMode
     computer_difficulty: ComputerDifficulty | None = None
     match_length: int = Field(default=1)
+    dice: fair_dice.DiceRequest | None = None
 
 
 class ScoreResponse(BaseModel):
@@ -207,6 +215,7 @@ class CubeActionRequest(BaseModel):
 
 class CreateLobbyRequest(BaseModel):
     match_length: int = Field(default=1)
+    dice: fair_dice.DiceRequest | None = None
 
 
 class CreateLobbyResponse(BaseModel):
@@ -223,10 +232,12 @@ class LobbyStatusResponse(BaseModel):
     host_joined: bool
     guest_joined: bool
     status: str
+    dice: fair_dice.DiceRequest | None = None
 
 
 class JoinLobbyRequest(BaseModel):
     player_id: str | None = None
+    guest_seed: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 class JoinLobbyResponse(BaseModel):
@@ -283,6 +294,8 @@ class GameStateResponse(BaseModel):
     last_computer_move: TurnMoveResponse | None = None
     post_move_analysis: "PostMoveAnalysisResponse | None" = None
     post_game_review: "PostGameReviewResponse | None" = None
+    dice_proof: fair_dice.DiceProof | None = None
+    opening_turns: list[int]
 
 
 class RollDiceResponse(BaseModel):
@@ -597,6 +610,11 @@ def _serialize_game_state(
         ),
         post_move_analysis=post_move_analysis,
         post_game_review=_compute_post_game_review(game),
+        opening_turns=game.opening_turns,
+        dice_proof=(
+            game.dice_sequence.proof(game.opening_turns, finished=game.winner is not None)
+            if game.dice_sequence else None
+        ),
     )
 
 
@@ -663,7 +681,9 @@ def _generate_lobby_code() -> str:
     raise HTTPException(status_code=500, detail="Could not generate unique lobby code.")
 
 
-def _create_online_game_from_lobby(lobby: OnlineLobby) -> OnlineGameSession:
+def _create_online_game_from_lobby(
+    lobby: OnlineLobby, guest_seed: str | None = None
+) -> OnlineGameSession:
     if lobby.guest_player_id is None:
         raise HTTPException(status_code=400, detail="Cannot create game without second player.")
 
@@ -673,6 +693,10 @@ def _create_online_game_from_lobby(lobby: OnlineLobby) -> OnlineGameSession:
         mode=GameMode.ONLINE_MULTIPLAYER,
         match_length=lobby.match_length,
     )
+    if lobby.dice_sequence and guest_seed:
+        game.dice_sequence = replace(
+            lobby.dice_sequence, client_seed=f"{lobby.dice_sequence.client_seed}:{guest_seed}"
+        )
     _initialize_opening_roll(game)
     IN_MEMORY_GAMES[game_id] = game
     GAME_MOVE_HISTORY[game_id] = []
@@ -781,13 +805,21 @@ def _start_next_game_in_match(game: GameState, starting_player: PlayerColor) -> 
     _initialize_opening_roll(game)
 
 
+def _draw_pair(game: GameState, *, opening: bool = False) -> tuple[int, int]:
+    if game.dice_sequence:
+        return game.dice_sequence.pair(len(game.turn_history), opening=opening)
+    while True:
+        pair = (randint(1, 6), randint(1, 6))
+        if not opening or pair[0] != pair[1]:
+            return pair
+
+
 def _initialize_opening_roll(game: GameState) -> None:
     """Roll-off for first turn: higher die starts, and that roll is the opening turn roll."""
-    while True:
-        white_open = randint(1, 6)
-        black_open = randint(1, 6)
-        if white_open != black_open:
-            break
+    index = len(game.turn_history)
+    if index not in game.opening_turns:
+        game.opening_turns.append(index)
+    white_open, black_open = _draw_pair(game, opening=True)
 
     if white_open > black_open:
         game.current_turn = PlayerColor.WHITE
@@ -1294,10 +1326,20 @@ def _progress_computer_turn(game: GameState) -> None:
     if game.mode != GameMode.VS_COMPUTER or game.winner is not None:
         return
 
-    before = game.computer_turn_phase
-    _advance_computer_phase(game)
-    if game.computer_turn_phase != before:
-        _save_game(game)
+    # GET, legal-move polling and /computer/step can overlap during ranking.
+    # One owner advances a given game. Other games can proceed independently.
+    with _restore_lock:
+        if game.game_id in _advancing:
+            return
+        _advancing.add(game.game_id)
+    try:
+        before = game.computer_turn_phase
+        _advance_computer_phase(game)
+        if game.computer_turn_phase != before:
+            _save_game(game)
+    finally:
+        with _restore_lock:
+            _advancing.discard(game.game_id)
 
 
 def _advance_computer_phase(game: GameState) -> None:
@@ -1315,7 +1357,7 @@ def _advance_computer_phase(game: GameState) -> None:
     if phase == ComputerTurnPhase.IDLE:
         if game.current_dice_roll is None:
             game.computer_turn_phase = ComputerTurnPhase.ROLLING
-            game.current_dice_roll = DiceRoll(die_1=randint(1, 6), die_2=randint(1, 6))
+            game.current_dice_roll = DiceRoll(*_draw_pair(game))
             game.last_computer_roll = game.current_dice_roll
             _prepare_computer_pending_turn(game)
             game.computer_turn_ready_at = now + COMPUTER_ROLL_DISPLAY_SECONDS
@@ -1445,6 +1487,20 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
+@app.post("/dice/commit")
+def commit_dice() -> dict[str, str]:
+    return {"commitment": fair_dice.commit()}
+
+
+def _claim_dice(request: fair_dice.DiceRequest | None) -> fair_dice.DiceSequence | None:
+    if request is None:
+        return None
+    sequence = fair_dice.consume(request)
+    if sequence is None:
+        raise HTTPException(409, "Dice setup expired or was already used. Please start again.")
+    return sequence
+
+
 @app.post("/lobbies", response_model=CreateLobbyResponse, status_code=201)
 def create_lobby(request: CreateLobbyRequest | None = None) -> CreateLobbyResponse:
     request = request or CreateLobbyRequest()
@@ -1456,6 +1512,7 @@ def create_lobby(request: CreateLobbyRequest | None = None) -> CreateLobbyRespon
         lobby_code=lobby_code,
         host_player_id=host_player_id,
         match_length=request.match_length,
+        dice_sequence=_claim_dice(request.dice),
     )
     if SNAPSHOTS is not None:
         SNAPSHOTS.save({f"lobby:{lobby_code}": _lobby_json.dump_json(ONLINE_LOBBIES[lobby_code])})
@@ -1475,7 +1532,11 @@ def get_lobby_status(lobby_code: str) -> LobbyStatusResponse:
         raise HTTPException(status_code=404, detail="Lobby not found.")
 
     game_ready = lobby.game_id is not None
+    seed = lobby.dice_sequence
     return LobbyStatusResponse(
+        dice=fair_dice.DiceRequest(
+            commitment=seed.proof([], finished=False).commitment, client_seed=seed.client_seed
+        ) if seed else None,
         lobby_code=lobby.lobby_code,
         game_id=lobby.game_id,
         host_joined=True,
@@ -1485,7 +1546,7 @@ def get_lobby_status(lobby_code: str) -> LobbyStatusResponse:
 
 
 @app.post("/lobbies/{lobby_code}/join", response_model=JoinLobbyResponse)
-def join_lobby(lobby_code: str, request: JoinLobbyRequest | None = None) -> JoinLobbyResponse:
+async def join_lobby(lobby_code: str, request: JoinLobbyRequest | None = None) -> JoinLobbyResponse:
     lobby = _find_lobby(lobby_code)
     if lobby is None:
         raise HTTPException(status_code=404, detail="Lobby not found.")
@@ -1519,8 +1580,10 @@ def join_lobby(lobby_code: str, request: JoinLobbyRequest | None = None) -> Join
         )
 
     if lobby.guest_player_id is None:
+        if lobby.dice_sequence and not request.guest_seed:
+            raise HTTPException(409, "Refresh your game to join this lobby with verified dice.")
         lobby.guest_player_id = str(uuid4())
-        session = _create_online_game_from_lobby(lobby)
+        session = _create_online_game_from_lobby(lobby, request.guest_seed)
         return JoinLobbyResponse(
             lobby_code=lobby.lobby_code,
             game_id=session.game_id,
@@ -1550,6 +1613,7 @@ def create_game(request: CreateGameRequest) -> GameStateResponse:
         computer_difficulty=request.computer_difficulty,
         match_length=request.match_length,
     )
+    game.dice_sequence = _claim_dice(request.dice)
     _initialize_opening_roll(game)
     IN_MEMORY_GAMES[game_id] = game
     GAME_MOVE_HISTORY[game_id] = []
@@ -1669,7 +1733,7 @@ async def roll_dice(game_id: str, player_id: str | None = None) -> RollDiceRespo
     if game.cube_offered_by is not None:
         raise HTTPException(status_code=400, detail="Resolve pending cube offer first.")
 
-    game.current_dice_roll = DiceRoll(die_1=randint(1, 6), die_2=randint(1, 6))
+    game.current_dice_roll = DiceRoll(*_draw_pair(game))
     _save_game(game)
     await BROADCASTS.broadcast_game_state(game)
     return RollDiceResponse(
@@ -1859,6 +1923,19 @@ async def step_computer_turn(game_id: str) -> GameStateResponse:
     response = _serialize_game_state(game)
     await BROADCASTS.broadcast_game_state(game)
     return response
+
+
+@app.get("/games/{game_id}/luck/{index}")
+def turn_luck(game_id: str, index: int) -> LuckAnalysis:
+    game = _get_game_or_404(game_id)
+    history = GAME_MOVE_HISTORY.get(game_id, [])
+    if not 0 <= index < len(history):
+        raise HTTPException(404, "That turn has not been played.")
+    turn = history[index]
+    return analyze_luck(
+        turn.board_before, turn.player, turn.dice_roll, turn.move_played,
+        opening=index in game.opening_turns,
+    )
 
 
 @app.post("/games/{game_id}/analysis", response_model=MoveAnalysisResponse)

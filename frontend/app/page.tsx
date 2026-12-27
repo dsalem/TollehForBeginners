@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import dynamic from "next/dynamic";
 
 const BackgammonPixiBoard = dynamic(() => import("./components/BackgammonPixiBoard"), {
@@ -10,6 +10,11 @@ const BackgammonPixiBoard = dynamic(() => import("./components/BackgammonPixiBoa
 import StartGameOverlay from "./components/StartGameOverlay";
 import MistakeCard from "./components/MistakeCard";
 import GameOverBanner from "./components/GameOverBanner";
+import DiceReport from "./components/DiceReport";
+import LuckAnalysis from "./components/LuckAnalysis";
+import { deviceSeed, diceRecord, type DiceStart } from "./lib/diceRecord";
+import { useDiceReport } from "./lib/useDiceReport";
+import type { DiceProof } from "./lib/verifyDice";
 import { perfFromMoveHistory } from "./lib/perfRating";
 import MistakeHistory, { type MistakeHistoryEntry } from "./components/MistakeHistory";
 import ReviewTurnPicker, { type ReviewScope } from "./components/ReviewTurnPicker";
@@ -103,6 +108,8 @@ type PostMoveAnalysisResponse = {
 
 type GameStateResponse = {
   game_id: string;
+  dice_proof?: DiceProof | null;
+  opening_turns?: number[];
   mode: GameMode;
   computer_difficulty: ComputerDifficulty | null;
   board_state: BoardState;
@@ -164,6 +171,7 @@ type CreateLobbyResponse = {
 
 type LobbyStatusResponse = {
   lobby_code: string;
+  dice?: DiceStart | null;
   game_id: string | null;
   host_joined: boolean;
   guest_joined: boolean;
@@ -480,9 +488,19 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
   return body as T;
 }
 
+async function prepareDice(): Promise<DiceStart> {
+  const {commitment} = await apiRequest<{commitment: string}>("/dice/commit", {method: "POST"});
+  if (!/^[0-9a-f]{64}$/.test(commitment)) throw new Error("Invalid dice commitment. Try again.");
+  return {commitment, client_seed: deviceSeed()};
+}
+
 export default function Home() {
   const guide = useRef<HTMLDialogElement>(null);
   const [game, setGame] = useState<GameStateResponse | null>(null);
+  const ledger = useMemo(() => diceRecord(API_BASE_URL), []);
+  const hostStart = useRef<DiceStart | null>(null);
+  const dice = useDiceReport(game, ledger);
+  const [reportOpen, setReportOpen] = useState(false);
   const [selectedSource, setSelectedSource] = useState<SourceSelection | null>(null);
   // Validate rapid taps against the complete draft while drawing the queue
   // one checker at a time. Drags already moved on screen with the pointer.
@@ -933,6 +951,7 @@ export default function Home() {
   };
 
   const resetOnlineSession = () => {
+    hostStart.current = null;
     setOnlineLobbyCode(null);
     setOnlinePlayerId(null);
     setOnlinePlayerColor(null);
@@ -1043,10 +1062,12 @@ export default function Home() {
         payload.computer_difficulty = requestedDifficulty ?? computerDifficulty;
       }
 
+      const start = await prepareDice();
       const created = await apiRequest<GameStateResponse>("/games", {
         method: "POST",
-        body: JSON.stringify(payload),
+        body: JSON.stringify({...payload, dice: start}),
       });
+      ledger.pin(created.game_id, start);
       savedMatch.save({ gameId: created.game_id });
       setGame(created);
     } catch (caught) {
@@ -1078,10 +1099,12 @@ export default function Home() {
     setGame(null);
 
     try {
+      const start = await prepareDice();
       const created = await apiRequest<CreateLobbyResponse>("/lobbies", {
         method: "POST",
-        body: JSON.stringify({ match_length: matchLength }),
+        body: JSON.stringify({ match_length: matchLength, dice: start }),
       });
+      hostStart.current = start;
       setOnlineLobbyCode(created.lobby_code);
       setOnlinePlayerId(created.player_id);
       setOnlinePlayerColor(created.player_color);
@@ -1112,14 +1135,23 @@ export default function Home() {
     resetMoveBuilder();
 
     try {
+      const existing = onlinePlayerId && onlineLobbyCode === code;
+      const lobby = existing ? null : await apiRequest<LobbyStatusResponse>(`/lobbies/${code}`);
+      const guestSeed = lobby?.dice ? deviceSeed() : undefined;
       const joined = await apiRequest<JoinLobbyResponse>(`/lobbies/${code}/join`, {
         method: "POST",
         body: JSON.stringify(
-          onlinePlayerId && onlineLobbyCode === code ? { player_id: onlinePlayerId } : {},
+          existing ? { player_id: onlinePlayerId } : {guest_seed: guestSeed},
         ),
       });
       // Save the assigned seat before the next request. A disconnect here
       // must not leave the guest unable to rejoin a now-full lobby.
+      if (lobby?.dice && guestSeed) {
+        ledger.pin(joined.game_id, {
+          commitment: lobby.dice.commitment,
+          client_seed: lobby.dice.client_seed + ":" + guestSeed,
+        });
+      }
       savedMatch.save(onlineMatch(joined));
       const joinedGame = await apiRequest<GameStateResponse>(`/games/${joined.game_id}`);
       setGame(joinedGame);
@@ -1678,6 +1710,13 @@ export default function Home() {
         if (cancelled) {
           return;
         }
+        const start = hostStart.current;
+        if (start) {
+          const guest = joinedGame.dice_proof?.client_seed.split(":")[1] ?? "";
+          ledger.pin(joinedGame.game_id, {
+            commitment: start.commitment, client_seed: start.client_seed + ":" + guest,
+          });
+        }
         savedMatch.save(onlineMatch(joinResult));
         setGame(joinedGame);
         setOnlinePlayerId(joinResult.player_id);
@@ -1694,7 +1733,7 @@ export default function Home() {
       cancelled = true;
       window.clearInterval(interval);
     };
-  }, [game, isWaitingForOnlineOpponent, onlineLobbyCode, onlinePlayerId]);
+  }, [game, isWaitingForOnlineOpponent, onlineLobbyCode, onlinePlayerId, ledger]);
 
   useEffect(() => {
     if (!game || game.mode !== "ONLINE_MULTIPLAYER" || game.winner) {
@@ -1929,7 +1968,7 @@ export default function Home() {
         event.altKey ||
         event.ctrlKey ||
         event.metaKey ||
-        guide.current?.open ||
+        document.querySelector("dialog[open]") ||
         (event.target !== document.body && event.target !== document.documentElement)
       )
         return;
@@ -1952,6 +1991,7 @@ export default function Home() {
     )
       return;
     if (game) savedMatch.forget(game.game_id);
+    setReportOpen(false);
     setGame(null);
     setReviewScope(null);
     setReplay(null);
@@ -1990,6 +2030,22 @@ export default function Home() {
     if (game?.mode === "VS_COMPUTER") return color === "WHITE" ? "You" : "Computer";
     if (isOnlineGame) return color === onlinePlayerColor ? "You" : "Opponent";
     return color === "WHITE" ? "White" : "Black";
+  };
+  const renderLuck = (index: number, label?: ReactNode) => {
+    const turn = game?.move_history[index];
+    if (!game || !turn) return null;
+    return (
+      <LuckAnalysis
+        key={index}
+        turn={index + 1}
+        player={playerName(turn.player)}
+        dice={turn.dice_roll}
+        path={`/games/${game.game_id}/luck/${index}`}
+        request={apiRequest}
+      >
+        {label}
+      </LuckAnalysis>
+    );
   };
 
   return (
@@ -2039,6 +2095,11 @@ export default function Home() {
           <b>Play a match.</b> Before rolling, offer a double to raise the stakes. Declining
           concedes the current game at its old value. A gammon scores twice the stakes and a
           backgammon scores three times.
+        </p>
+        <p>
+          <b>Check the dice.</b> Open the Dice report to compare rolls. Select a completed turn
+          to see its odds. After the match, your device checks the rolls against the starting
+          commitment. Choose Luck while reviewing a position for the same odds.
         </p>
         <form method="dialog">
           <button className="primary">Got it</button>
@@ -2092,10 +2153,25 @@ export default function Home() {
                   ? `Online · ${onlineLobbyCode}`
                   : "Local"}
             </span>
+            <button className="dice-summary" onClick={() => setReportOpen(true)}>
+              {dice.status === "failed" ? "Verification failed" : "Dice report"}
+            </button>
           </div>
           <div className="table">
             <div className="board-shell">
+              {reportOpen && (
+                <DiceReport
+                  {...dice}
+                  rolls={shouldHideNextRollDuringReview ? dice.rolls.slice(0, game.move_history.length) : dice.rolls}
+                  live={!!game.current_dice_roll && !shouldHideNextRollDuringReview}
+                  names={{WHITE: playerName("WHITE"), BLACK: playerName("BLACK")}}
+                  renderLuck={renderLuck}
+                  onClose={() => setReportOpen(false)}
+                  onReview={game.winner && !watching ? (index) => reviewTurn(index, "turns") : undefined}
+                />
+              )}
               <BackgammonPixiBoard
+                onDiceReport={() => setReportOpen(true)}
                 board={rendererBoard}
                 canSwapDice={canAct && canSwapDiceOrder}
                 canRoll={canRoll}
@@ -2123,8 +2199,7 @@ export default function Home() {
                 isOpeningRoll={Boolean(
                   game &&
                   game.current_dice_roll &&
-                  game.turn_number === 1 &&
-                  (game.move_history?.length ?? 0) === 0 &&
+                  (game.opening_turns ?? [0]).includes(game.move_history.length) &&
                   pendingMoves.length === 0 &&
                   game.current_dice_roll.die_1 !== game.current_dice_roll.die_2,
                 )}
@@ -2189,13 +2264,16 @@ export default function Home() {
                   feedback={postMoveFeedback}
                   turnPicker={
                     reviewedEntry && reviewScope && selectedHistoryIndex !== null ? (
-                      <ReviewTurnPicker
-                        turns={game.move_history}
-                        mistakes={reviewMistakes}
-                        index={selectedHistoryIndex}
-                        scope={reviewScope}
-                        onSelect={reviewTurn}
-                      />
+                      <>
+                        <ReviewTurnPicker
+                          turns={game.move_history}
+                          mistakes={reviewMistakes}
+                          index={selectedHistoryIndex}
+                          scope={reviewScope}
+                          onSelect={reviewTurn}
+                        />
+                        {renderLuck(selectedHistoryIndex)}
+                      </>
                     ) : null
                   }
                   formatMove={(m) => turnMoveToLabel(m as TurnMoveResponse)}
@@ -2243,6 +2321,8 @@ export default function Home() {
                         // hide its column in vs-computer mode.
                         hideOpponentPerf={game.mode === "VS_COMPUTER"}
                         mistakeCount={reviewMistakes.length}
+                        diceStatus={dice.status}
+                        onDiceReport={() => setReportOpen(true)}
                         onReview={
                           game.move_history.length
                             ? () => reviewTurn(reviewMistakes[0] ?? 0, reviewMistakes.length ? "mistakes" : "turns")

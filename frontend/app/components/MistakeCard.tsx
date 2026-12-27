@@ -102,7 +102,7 @@ export default function MistakeCard({
   useEffect(() => {
     if (!turnPicker && (!feedback || feedback.classification === "GOOD")) return;
     const handler = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onDismiss();
+      if (e.key === "Escape" && !document.querySelector("dialog[open]")) onDismiss();
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);

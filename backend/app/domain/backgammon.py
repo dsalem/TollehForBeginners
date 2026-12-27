@@ -4,6 +4,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional
 
+from ..dice import DiceSequence
+
 
 class PlayerColor(str, Enum):
     WHITE = "WHITE"
@@ -534,6 +536,8 @@ class GameState:
     last_computer_move: Optional["TurnMove"] = None
     turn_history: list[TurnMove] = field(default_factory=list)
     winner: Optional[PlayerColor] = None
+    dice_sequence: DiceSequence | None = None
+    opening_turns: list[int] = field(default_factory=lambda: [0])
 
     def __post_init__(self) -> None:
         if self.turn_number < 1:

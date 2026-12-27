@@ -49,6 +49,7 @@ type Props = {
   onBearOffClick: () => void;
   onSwapDice: () => void;
   onAction: (action: BoardAction) => void;
+  onDiceReport: () => void;
   bestArrows?: TurnMoveResponse | null;
   arrowsVisible?: boolean;
   flight: Flight | null;
@@ -454,6 +455,7 @@ export default function BackgammonPixiBoard({
   onBearOffClick,
   onSwapDice,
   onAction,
+  onDiceReport,
   bestArrows = null,
   arrowsVisible = true,
   flight,
@@ -1153,6 +1155,20 @@ export default function BackgammonPixiBoard({
   return (
     <div ref={shellRef} className="pixi-board-shell">
       <div ref={hostRef} className="pixi-board-host" />
+      <button
+        type="button"
+        className="rail-dice-report"
+        onClick={onDiceReport}
+        title="Dice report"
+        aria-label="Open dice report"
+      >
+        <svg width="20" height="16" viewBox="0 0 20 16" fill="currentColor" aria-hidden>
+          <rect x="1" y="8" width="4" height="8" rx="1" />
+          <rect x="8" y="1" width="4" height="15" rx="1" />
+          <rect x="15" y="5" width="4" height="11" rx="1" />
+        </svg>
+        Dice
+      </button>
       {(canRoll || rolling) && (
         <RollButton onBoard rolling={rolling} disabled={!canRoll} onRoll={() => onAction("roll")} />
       )}

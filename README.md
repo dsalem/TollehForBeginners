@@ -12,6 +12,26 @@ After the match, choose **Review mistakes** to see the board and dice just befor
 
 Computer and online opponent turns play one move at a time. Use **Skip animation** to jump ahead or **Replay last turn** before rolling to see it again. Press Space to roll when the board is ready and no control has keyboard focus. Turn off **Pause to review mistakes** in a computer match for uninterrupted play. Feedback remains in **Match review**.
 
+## Checking dice and luck
+
+Choose **Dice report** by the score or **Dice** on the board rail, including in full screen. The report counts each regular roll once, even on forced passes. It shows doubles, the average sum of the two dice and counts of each face. Opening rolls appear in the log separately because each side contributes one die and ties are rerolled. Expect variation in short matches.
+
+During play, select any completed roll in the report to see the odds. When the match ends, open **Dice report**, choose a roll, then choose **Luck** to see what was possible from the original board. Each opportunity counts all legal rolls that allow it, even if several different moves work. A hit on a specific point includes hitting and moving on. There are 36 ordered outcomes, or 30 non-tied outcomes for the player who won an opening roll. One roll can allow several different plays.
+
+### Verifying a match
+
+New games started on the updated site use the same process at every difficulty. Before your device contributes randomness, the server returns a SHA-256 commitment to a fresh 32-byte secret. Your device saves that commitment, contributes 32 random bytes and remembers the first roll it sees for each turn. Online, the guest sees the host contribution and commitment before adding another 32 bytes. The server reveals its secret only after the entire match ends. The browser checks both starting inputs, the recorded rolls, opening winners and turn order. Older matches or a missing starting record show verification as unavailable.
+
+For a separate check, save the starting commitment and device values from the report during play. After the match, use **Download proof** before leaving the results screen. Run the standalone verifier with Python 3.12 or newer, replacing the file name and the last argument with your own values.
+
+```sh
+python scripts/verify_dice.py match.json --commitment YOUR_SAVED_COMMITMENT
+```
+
+Compare the device values and roll log against your own records. Without a separately saved commitment, the script checks internal consistency only. A successful check shows that the rolls follow the committed inputs. It cannot certify how a device obtained its randomness or rule out a deliberately abandoned match.
+
+The version 1 proof uses the lowercase hex device value, or `host:guest` for online matches. For each zero-based turn index, start attempt at zero. Compute HMAC-SHA256 with the raw server secret as key and UTF-8 `tolleh:v1:{client_seed}:{index}:{attempt}` as the message. Discard bytes 252–255. Map the first two remaining bytes to faces with `1 + byte % 6`. Increment the attempt and repeat only if fewer than two bytes remain or an opening pair ties. On openings, White takes the first die and Black the second. The higher die starts and appears first in the log. Regular rolls retain their original order even if the player swaps the dice on screen. Passes advance the index. A new game in the match starts at the next index.
+
 ## Project Structure
 
 ```text

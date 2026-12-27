@@ -19,6 +19,7 @@
 import { useState } from "react";
 import type { PlayerPerf } from "../lib/perfRating";
 import { tierClass } from "../lib/perfRating";
+import type { DiceStatus } from "../lib/useDiceReport";
 
 type PlayerColor = "WHITE" | "BLACK";
 
@@ -35,6 +36,8 @@ type Props = {
   /** Hide the opponent's perf column (vs-computer mode). */
   hideOpponentPerf?: boolean;
   onReview?: () => void;
+  onDiceReport: () => void;
+  diceStatus: DiceStatus;
   mistakeCount: number;
   onContinue: () => void;
 };
@@ -51,6 +54,8 @@ export default function GameOverBanner({
   perfBlack,
   hideOpponentPerf = false,
   onReview,
+  onDiceReport,
+  diceStatus,
   mistakeCount,
   onContinue,
 }: Props) {
@@ -168,6 +173,16 @@ export default function GameOverBanner({
           </div>
         </div>
 
+        <button className="results-dice" data-status={diceStatus} onClick={onDiceReport}>
+          <span>Dice report</span>
+          <strong>{{
+            verified: "✓ Rolls verified",
+            failed: "Verification failed",
+            checking: "Checking rolls…",
+            unavailable: "Verification unavailable",
+            pending: "Check rolls",
+          }[diceStatus]} ›</strong>
+        </button>
         <div className="game-over-actions">
           {onReview && (
             <button type="button" onClick={onReview}>
