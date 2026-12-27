@@ -4,8 +4,7 @@
  * Game-over overlay shown when a player has borne off all 15 checkers.
  * Floats over the board (matches MistakeCard's visual style) so the user
  * sees a clear win/loss result + final pip + match score + per-player
- * performance rating, with a single Continue button to return to the
- * lobby / new-game screen.
+ * performance rating, with options to review the match or return to setup.
  *
  * Match-end (when score reaches matchLength) gets the strongest emphasis
  * via the "match" tag; per-game wins inside an unfinished match show the
@@ -35,6 +34,8 @@ type Props = {
   perfBlack: PlayerPerf;
   /** Hide the opponent's perf column (vs-computer mode). */
   hideOpponentPerf?: boolean;
+  onReview?: () => void;
+  mistakeCount: number;
   onContinue: () => void;
 };
 
@@ -49,6 +50,8 @@ export default function GameOverBanner({
   perfWhite,
   perfBlack,
   hideOpponentPerf = false,
+  onReview,
+  mistakeCount,
   onContinue,
 }: Props) {
   const youWon = localPlayerColor !== null && winner === localPlayerColor;
@@ -165,13 +168,16 @@ export default function GameOverBanner({
           </div>
         </div>
 
-        <button
-          type="button"
-          className="game-over-continue"
-          onClick={onContinue}
-        >
-          {matchOver ? "Back to lobby" : "Continue"}
-        </button>
+        <div className="game-over-actions">
+          {onReview && (
+            <button type="button" onClick={onReview}>
+              {mistakeCount ? `Review mistakes (${mistakeCount})` : "Review game"}
+            </button>
+          )}
+          <button type="button" className="game-over-continue" onClick={onContinue}>
+            {matchOver ? "Back to lobby" : "Continue"}
+          </button>
+        </div>
       </div>
     </div>
   );

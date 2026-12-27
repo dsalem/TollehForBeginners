@@ -16,7 +16,7 @@
  * Keyboard: Escape dismisses.
  */
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { cssOf, palette } from "../lib/theme";
 
 type MoveQualityClass = "GOOD" | "INACCURACY" | "ERROR" | "BLUNDER";
@@ -57,6 +57,8 @@ type Props = {
   /** When true, the parent is showing the best-move arrows on the board. */
   arrowsVisible?: boolean;
   onToggleArrows?: () => void;
+  /** End-of-match navigation stays available even on ungraded turns and passes. */
+  turnPicker?: ReactNode;
 };
 
 const tierMeta: Record<
@@ -92,21 +94,38 @@ export default function MistakeCard({
   onContinue,
   arrowsVisible = true,
   onToggleArrows,
+  turnPicker,
 }: Props) {
   const [detailsOpen, setDetailsOpen] = useState(false);
   const detailsId = useId();
   // Esc to dismiss
   useEffect(() => {
-    if (!feedback || feedback.classification === "GOOD") return;
+    if (!turnPicker && (!feedback || feedback.classification === "GOOD")) return;
     const handler = (e: KeyboardEvent) => {
       if (e.key === "Escape") onDismiss();
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [feedback, onDismiss]);
+  }, [feedback, onDismiss, turnPicker]);
+
+  const exitButton = (
+    <button type="button" className="primary" onClick={onContinue ?? onDismiss}>
+      {turnPicker ? "Results" : "Skip review"}
+    </button>
+  );
 
   if (!feedback || feedback.classification === "GOOD") {
-    return null;
+    return turnPicker ? (
+      <div className="review-bar match-controls" role="group" aria-label="Match review">
+        {turnPicker}
+        {onReplayYour ? (
+          <button type="button" onClick={onReplayYour}>Replay move</button>
+        ) : (
+          <span>Pass</span>
+        )}
+        {exitButton}
+      </div>
+    ) : null;
   }
 
   const meta = tierMeta[feedback.classification];
@@ -118,7 +137,7 @@ export default function MistakeCard({
           style={{ background: cssOf(palette.yourMarkFill), borderColor: cssOf(palette.yourMarkEdge) }}
         />
       )}
-      Your move
+      {turnPicker ? "Played" : "Your move"}
     </span>
   );
   const bestLabel = (
@@ -274,7 +293,7 @@ export default function MistakeCard({
               onReplayYour();
             }}
           >
-            Replay my move
+            {turnPicker ? "Replay move" : "Replay my move"}
           </button>
         ) : null}
         {onToggleArrows ? (
@@ -296,7 +315,7 @@ export default function MistakeCard({
             className="mistake-card-btn mistake-card-btn-continue"
             onClick={onContinue}
           >
-            Back to play
+            {turnPicker ? "Back to results" : "Back to play"}
           </button>
         </div>
       ) : null}
@@ -313,7 +332,8 @@ export default function MistakeCard({
 
   return (
     <>
-      <div className="review-bar" role="group" aria-label="Move review">
+      <div className={turnPicker ? "review-bar match-controls" : "review-bar"} role="group" aria-label="Move review">
+        {turnPicker}
         {onToggleArrows && arrowsVisible && (
           <div className="review-keys">
             {yourLabel}
@@ -328,9 +348,7 @@ export default function MistakeCard({
         >
           {detailsOpen ? "Hide details" : "Details"}
         </button>
-        <button type="button" className="primary" onClick={onContinue ?? onDismiss}>
-          Skip review
-        </button>
+        {exitButton}
       </div>
       {details}
     </>

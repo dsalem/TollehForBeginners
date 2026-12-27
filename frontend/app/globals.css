@@ -639,8 +639,16 @@ legend span {
   font-weight: 700;
   color: #1c1207;
 }
+.game-over-actions {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+.game-over-actions button {
+  flex: 1;
+  padding-inline: 8px;
+}
 .game-over-continue {
-  width: 100%;
   padding: 11px 14px;
   font-size: 15px;
   border-radius: 10px;
@@ -908,6 +916,64 @@ legend span {
 }
 .review-bar button[aria-expanded] {
   min-width: 7.8em;
+}
+.match-controls {
+  padding-inline: 6px;
+  gap: 6px;
+}
+.match-controls > button,
+.match-controls .review-keys {
+  flex-shrink: 0;
+}
+.turn-picker {
+  display: flex;
+  gap: 4px;
+  min-width: 0;
+  align-items: center;
+}
+.turn-picker select {
+  padding-inline: 6px;
+  font-size: 14px;
+  font-weight: 600;
+  max-width: 248px;
+}
+.turn-picker button {
+  flex: 0 0 40px;
+  padding: 0;
+  font-size: 25px;
+  line-height: 1;
+}
+.match-controls .review-keys {
+  font-size: 13px;
+  gap: 8px;
+  margin: 0 4px;
+}
+@media (max-width: 760px), (max-height: 430px) {
+  .match-controls .review-keys {
+    flex-direction: column;
+    align-items: start;
+    gap: 2px;
+  }
+  .match-controls > button {
+    font-size: 13px;
+    padding-inline: 8px;
+  }
+  .game-over-actions button {
+    font-size: 13px;
+  }
+}
+@media (max-width: 560px), (max-height: 310px) {
+  .board-shell:has(.match-controls) {
+    --review-height: calc(100px + env(safe-area-inset-bottom, 0px));
+  }
+  .match-controls {
+    flex-wrap: wrap;
+    align-content: center;
+  }
+  .turn-picker {
+    flex-basis: 100%;
+    justify-content: center;
+  }
 }
 .review-bar .primary {
   background: #f6cd80;
@@ -1559,7 +1625,7 @@ legend span {
 }
 
 /* The regular page has space for the full review next to or below the board. */
-.table:has(.mistake-card) .turn {
+.table:has(.review-bar) .turn {
   display: none;
 }
 @media (orientation: portrait), (min-height: 521px) {
@@ -1568,8 +1634,14 @@ legend span {
     gap: 16px;
     align-items: start;
   }
-  .board-shell:not(.board-shell-fullscreen) .review-bar {
+  .board-shell:not(.board-shell-fullscreen) .review-bar:not(.match-controls),
+  .board-shell:not(.board-shell-fullscreen) .match-controls button[aria-expanded] {
     display: none;
+  }
+  .board-shell:not(.board-shell-fullscreen) .match-controls {
+    grid-column: 1;
+    grid-row: 2;
+    border-radius: 10px;
   }
   .board-shell:not(.board-shell-fullscreen):has(.review-bar) .pixi-board-shell {
     grid-column: 1;
@@ -1583,8 +1655,12 @@ legend span {
     width: 100%;
   }
   @media (min-width: 961px) {
-    .board-shell:not(.board-shell-fullscreen):has(.review-bar) {
+    .board-shell:not(.board-shell-fullscreen):has(.mistake-card) {
       grid-template-columns: minmax(0, 1fr) clamp(315px, 28vw, 382px);
+    }
+    .board-shell:not(.board-shell-fullscreen):has(.match-controls) .mistake-card {
+      grid-column: 2;
+      grid-row: 1 / 3;
     }
   }
 }

@@ -8,6 +8,8 @@ Tap your next legal move while a checker is moving to speed up the rest of the s
 
 In a one-point match, hints and reviews use your chance of winning. A gammon or backgammon has no extra value. The same applies in longer matches when an ordinary win at the current cube value would finish the match for either player.
 
+After the match, choose **Review mistakes** to see the board and dice just before each mistake. Use the arrows to step between mistakes, or pick a move under **All turns**. Replay the move and compare it with the recommended play. **Results** returns to the final score. If you made no mistakes, choose **Review game** to browse all turns.
+
 Computer and online opponent turns play one move at a time. Use **Skip animation** to jump ahead or **Replay last turn** before rolling to see it again. Press Space to roll when the board is ready and no control has keyboard focus. Turn off **Pause to review mistakes** in a computer match for uninterrupted play. Feedback remains in **Match review**.
 
 ## Project Structure

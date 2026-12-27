@@ -12,6 +12,7 @@ import MistakeCard from "./components/MistakeCard";
 import GameOverBanner from "./components/GameOverBanner";
 import { perfFromMoveHistory } from "./lib/perfRating";
 import MistakeHistory, { type MistakeHistoryEntry } from "./components/MistakeHistory";
+import ReviewTurnPicker, { type ReviewScope } from "./components/ReviewTurnPicker";
 import {
   adaptBoardForRenderer,
   type BoardState,
@@ -570,6 +571,7 @@ export default function Home() {
   };
   const [diceOrder, setDiceOrder] = useState<[number, number] | null>(null);
   const [selectedHistoryIndex, setSelectedHistoryIndex] = useState<number | null>(null);
+  const [reviewScope, setReviewScope] = useState<ReviewScope | null>(null);
   const [isBusy, setIsBusy] = useState(false);
   // History is shared by computer polling and online broadcasts. Derive
   // playback in the same render as the update, before the final board can
@@ -598,6 +600,20 @@ export default function Home() {
   // one. Forced turns, replays and a fresh tap start at normal speed.
   const fastForward = !historyFlight && draftFlights.some((move) => move.queuedByTap);
   const watching = remote && !!historyFlight;
+  // Inspect a snapshot without replacing the final game or unlocking a turn.
+  const reviewedEntry =
+    game?.winner && reviewScope && !watching && selectedHistoryIndex !== null
+      ? game.move_history[selectedHistoryIndex]
+      : null;
+  const reviewTurnNumber =
+    reviewedEntry && selectedHistoryIndex !== null ? selectedHistoryIndex + 1 : undefined;
+  useEffect(() => {
+    if (!reviewedEntry) return;
+    const shell = document.querySelector(".board-shell");
+    if (!shell?.classList.contains("board-shell-fullscreen")) {
+      shell?.scrollIntoView({ block: "start" });
+    }
+  }, [reviewedEntry]);
   const finishPlayback = () => {
     if (remote) setWatched(turnId);
     setReplay(null);
@@ -619,12 +635,13 @@ export default function Home() {
     [game, pendingMoves],
   );
   const interactionBoard = draftSteps.at(-1)?.after ?? game?.board_state ?? null;
+  const restingBoard = reviewedEntry?.board_before ?? interactionBoard;
   const pipCounts = useMemo(() => {
     // Count the moving checker at its source until it actually lands.
-    const visible = flight?.reverse ? flight.after : (flight?.before ?? interactionBoard);
+    const visible = flight?.reverse ? flight.after : (flight?.before ?? restingBoard);
     if (!visible) return null;
     return { white: computePipCount(visible, "WHITE"), black: computePipCount(visible, "BLACK") };
-  }, [interactionBoard, flight]);
+  }, [restingBoard, flight]);
 
   const currentDice = watching ? entry!.dice_roll : (game?.current_dice_roll ?? null);
   const isDouble = Boolean(currentDice && currentDice.die_1 === currentDice.die_2);
@@ -751,8 +768,32 @@ export default function Home() {
     return entries.reverse();
   }, [game?.move_history]);
 
+  const reviewMistakes = useMemo(
+    () => mistakeHistoryEntries
+      .filter((item) => !isOnlineGame || item.player === onlinePlayerColor)
+      .map((item) => item.index)
+      .reverse(),
+    [mistakeHistoryEntries, isOnlineGame, onlinePlayerColor],
+  );
+
+  const reviewTurn = (index: number, scope: ReviewScope) => {
+    if (!game?.winner || watching) return;
+    const turn = game.move_history[index];
+    if (!turn) return;
+    setReplay(null);
+    setReviewScope(scope);
+    setSelectedHistoryIndex(index);
+    setPostMoveFeedback(turn.analysis_result);
+    setMistakeCardDismissed(false);
+    setArrowsVisible(true);
+  };
+
   const handleSelectMistake = (index: number) => {
     if (watching || !game?.move_history) return;
+    if (game.winner) {
+      reviewTurn(index, reviewMistakes.includes(index) ? "mistakes" : "turns");
+      return;
+    }
     const entry = game.move_history[index];
     if (!entry?.analysis_result) return;
     setSelectedHistoryIndex(index);
@@ -764,6 +805,9 @@ export default function Home() {
 
   const startReplay = (move: TurnMoveResponse, source = selectedHistoryEntry) => {
     if (!source || !move.moves.length || watching) return;
+    if (reviewedEntry) {
+      document.querySelector(".pixi-board-shell")?.scrollIntoView({ block: "nearest" });
+    }
     setReplay({ before: source.board_before, turn: move, id: `replay/${++replayNumber.current}` });
   };
 
@@ -858,9 +902,9 @@ export default function Home() {
   const rendererBoard = useMemo(
     () =>
       adaptBoardForRenderer({
-        board: flight?.lifted ?? interactionBoard,
-        dice: playingTurn?.dice_roll ?? displayedDice,
-        activeDie: activeDieValue,
+        board: flight?.lifted ?? restingBoard,
+        dice: playingTurn?.dice_roll ?? reviewedEntry?.dice_roll ?? displayedDice,
+        activeDie: reviewedEntry ? null : activeDieValue,
         allowedSourcePoints,
         allowedNextMoves,
         selectedSource,
@@ -868,7 +912,8 @@ export default function Home() {
         yourMove: hasBetterPostMove ? (postMoveFeedback?.your_move ?? null) : null,
       }),
     [
-      interactionBoard,
+      restingBoard,
+      reviewedEntry,
       flight,
       playingTurn,
       displayedDice,
@@ -1874,7 +1919,7 @@ export default function Home() {
     !isTurnLocked && !isBusy && !awaitingReviewAck && !historyFlight && !hasBetterPostMove;
   const canAct = canTap && !flight;
   const canRoll = !!game && canAct && !currentDice;
-  const activePlayer = watching ? entry!.player : game?.current_turn;
+  const activePlayer = watching ? entry!.player : (reviewedEntry?.player ?? game?.current_turn);
   useEffect(() => {
     if (!canRoll) return;
     const rollOnSpace = (event: KeyboardEvent) => {
@@ -1908,6 +1953,7 @@ export default function Home() {
       return;
     if (game) savedMatch.forget(game.game_id);
     setGame(null);
+    setReviewScope(null);
     setReplay(null);
     setPostMoveFeedback(null);
     setAnalysis(null);
@@ -1918,6 +1964,10 @@ export default function Home() {
     setError(null);
   };
   const closeReview = () => {
+    if (reviewScope) {
+      setReviewScope(null);
+      setPostMoveFeedback(null);
+    }
     setAwaitingReviewAck(false);
     setMistakeCardDismissed(true);
     setReplay(null);
@@ -2021,13 +2071,19 @@ export default function Home() {
             {(["WHITE", "BLACK"] as const).map((color) => (
               <div key={color} className={activePlayer === color ? "on-turn" : ""}>
                 <i className={color} />
-                {playerName(color)} <b>{game.score[color]}</b>
+                {playerName(color)} {!reviewedEntry && <b>{game.score[color]}</b>}
                 <small>{color === "WHITE" ? pipCounts?.white : pipCounts?.black} pips</small>
               </div>
             ))}
             <span>
-              First to {game.match_length} · Cube ×{game.cube_value}{" "}
-              {game.cube_owner && `(${playerName(game.cube_owner)})`}
+              {reviewedEntry ? (
+                <>Before turn {reviewTurnNumber} · {playerName(reviewedEntry.player)}</>
+              ) : (
+                <>
+                  First to {game.match_length} · Cube ×{game.cube_value}{" "}
+                  {game.cube_owner && `(${playerName(game.cube_owner)})`}
+                </>
+              )}
             </span>
             <span className="mode-name">
               {game.mode === "VS_COMPUTER"
@@ -2053,7 +2109,7 @@ export default function Home() {
                     ? (postMoveFeedback?.best_move ?? null)
                     : hint
                 }
-                arrowsVisible={arrowsVisible}
+                arrowsVisible={arrowsVisible && !(reviewedEntry && replay)}
                 flight={flight}
                 fastForward={fastForward}
                 onLand={landChecker}
@@ -2072,14 +2128,15 @@ export default function Home() {
                   pendingMoves.length === 0 &&
                   game.current_dice_roll.die_1 !== game.current_dice_roll.die_2,
                 )}
-                scoreWhite={game?.score?.WHITE}
-                scoreBlack={game?.score?.BLACK}
+                reviewTurnNumber={reviewTurnNumber}
+                scoreWhite={game.score.WHITE}
+                scoreBlack={game.score.BLACK}
                 matchLength={game?.match_length}
                 joinCode={
                   game?.mode === "ONLINE_MULTIPLAYER" && onlineLobbyCode ? onlineLobbyCode : null
                 }
                 draggableMoves={canAct && legalReady && !isDraftComplete ? allowedNextMoves : null}
-                mover={game.current_turn}
+                mover={reviewedEntry?.player ?? game.current_turn}
                 onDropMove={(move) => playStep(move, true)}
                 onPointClick={(pointNumber) => {
                   if (!canTap || !legalReady || isDraftComplete) return;
@@ -2118,14 +2175,29 @@ export default function Home() {
                     void handleOfferDouble();
                     return;
                   }
-                  if (action === "menu") leave();
+                  if (action === "menu") {
+                    if (reviewedEntry) closeReview();
+                    else leave();
+                  }
                   if (action === "hint" && canHint)
                     analysis ? setAnalysis(null) : void handleAnalyzePosition();
                 }}
               />
-              {postMoveFeedback && !mistakeCardDismissed && !game.winner ? (
+              {reviewedEntry || (postMoveFeedback && !mistakeCardDismissed && !game.winner) ? (
                 <MistakeCard
+                  key={reviewedEntry ? selectedHistoryIndex : "live"}
                   feedback={postMoveFeedback}
+                  turnPicker={
+                    reviewedEntry && reviewScope && selectedHistoryIndex !== null ? (
+                      <ReviewTurnPicker
+                        turns={game.move_history}
+                        mistakes={reviewMistakes}
+                        index={selectedHistoryIndex}
+                        scope={reviewScope}
+                        onSelect={reviewTurn}
+                      />
+                    ) : null
+                  }
                   formatMove={(m) => turnMoveToLabel(m as TurnMoveResponse)}
                   onDismiss={closeReview}
                   onReplayBest={
@@ -2134,16 +2206,20 @@ export default function Home() {
                       : undefined
                   }
                   onReplayYour={
-                    postMoveFeedback?.your_move
-                      ? () => startReplay(postMoveFeedback.your_move as TurnMoveResponse)
-                      : undefined
+                    reviewedEntry
+                      ? reviewedEntry.move_played.moves.length
+                        ? () => startReplay(reviewedEntry.move_played, reviewedEntry)
+                        : undefined
+                      : postMoveFeedback?.your_move
+                        ? () => startReplay(postMoveFeedback.your_move)
+                        : undefined
                   }
                   onContinue={closeReview}
                   arrowsVisible={arrowsVisible}
                   onToggleArrows={hasBetterPostMove ? () => setArrowsVisible((v) => !v) : undefined}
                 />
               ) : null}
-              {game?.winner && !watching
+              {game?.winner && !watching && !reviewedEntry
                 ? (() => {
                     const perf = perfFromMoveHistory(game.move_history ?? []);
                     return (
@@ -2166,6 +2242,12 @@ export default function Home() {
                         // Computer's PR isn't meaningful (it IS the engine), so
                         // hide its column in vs-computer mode.
                         hideOpponentPerf={game.mode === "VS_COMPUTER"}
+                        mistakeCount={reviewMistakes.length}
+                        onReview={
+                          game.move_history.length
+                            ? () => reviewTurn(reviewMistakes[0] ?? 0, reviewMistakes.length ? "mistakes" : "turns")
+                            : undefined
+                        }
                         onContinue={leave}
                       />
                     );
@@ -2438,13 +2520,11 @@ export default function Home() {
                   {game.post_game_review.average_equity_loss.toFixed(3)}
                 </p>
               )}
-              {!game.winner && (
-                <MistakeHistory
-                  entries={mistakeHistoryEntries}
-                  selectedIndex={selectedHistoryIndex}
-                  onSelect={handleSelectMistake}
-                />
-              )}
+              <MistakeHistory
+                entries={mistakeHistoryEntries}
+                selectedIndex={selectedHistoryIndex}
+                onSelect={handleSelectMistake}
+              />
               <h3>Move history</h3>
               <div className="log">
                 {game.move_history.map((entry, i) => (
@@ -2452,6 +2532,10 @@ export default function Home() {
                     key={entry.timestamp + i}
                     aria-pressed={selectedHistoryIndex === i}
                     onClick={() => {
+                      if (game.winner) {
+                        reviewTurn(i, "turns");
+                        return;
+                      }
                       closeReview();
                       setSelectedHistoryIndex(i);
                     }}

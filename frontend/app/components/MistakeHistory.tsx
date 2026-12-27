@@ -61,11 +61,11 @@ export default function MistakeHistory({ entries, selectedIndex, onSelect }: Pro
                   key={`${entry.timestamp}-${entry.index}`}
                   className={`mistake-history-item ${cls} ${isSelected ? "is-selected" : ""}`}
                   onClick={() => onSelect(entry.index)}
-                  title="Replay best move on board"
+                  title={`Review turn ${entry.index + 1} on the board`}
                 >
                   <span className="sev" aria-hidden />
                   <span className="label">
-                    <span className="player">{entry.player}</span>
+                    <span className="player">Turn {entry.index + 1} · {entry.player}</span>
                     <span className="move">{entry.moveLabel}</span>
                   </span>
                   <span className="eq">

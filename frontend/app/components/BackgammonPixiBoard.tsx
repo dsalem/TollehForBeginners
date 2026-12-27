@@ -56,6 +56,8 @@ type Props = {
   onLand: () => void;
   rollId: string | null;
   rolling: boolean;
+  /** In a completed match the rail shows the historical turn and dice. */
+  reviewTurnNumber?: number;
   /** When true, render the board from BLACK's perspective (home at bottom). */
   flipBoard?: boolean;
   /** When true, the dice are the "roll for first move" pair — show one on
@@ -459,6 +461,7 @@ export default function BackgammonPixiBoard({
   onLand,
   rollId,
   rolling,
+  reviewTurnNumber,
   flipBoard = false,
   isOpeningRoll = false,
   scoreWhite,
@@ -639,6 +642,7 @@ export default function BackgammonPixiBoard({
     submitLabel,
     bestArrows,
     arrowsVisible,
+    reviewTurnNumber,
     flipBoard,
     isOpeningRoll,
     scoreWhite,
@@ -795,13 +799,17 @@ export default function BackgammonPixiBoard({
       .fill(woodGrad)
       .stroke({ color: palette.railEdge, width: stroke.railEdgeWidth });
     root.addChild(rail);
-    drawAction(root, "MENU", FRAME + 10, FRAME + 18, true, "menu", palette.btnMenu);
-    drawAction(root, "UNDO", FRAME + 10, FRAME + 76, canUndo, "undo", palette.btnUndoLeft);
-    drawAction(root, "HINT", FRAME + 10, FRAME + 134, canAnalyze, "hint", palette.btnHint);
+    if (reviewTurnNumber) {
+      drawAction(root, "BACK", FRAME + 4, FRAME + 18, true, "menu", palette.btnMenu);
+      addText(root, "TURN", FRAME + 40, FRAME + 101, 15, palette.textOnRail).anchor.set(0.5);
+      addText(root, String(reviewTurnNumber), FRAME + 40, FRAME + 133, 28, palette.textOnRail).anchor.set(0.5);
+    } else {
+      drawAction(root, "MENU", FRAME + 10, FRAME + 18, true, "menu", palette.btnMenu);
+      drawAction(root, "UNDO", FRAME + 10, FRAME + 76, canUndo, "undo", palette.btnUndoLeft);
+      drawAction(root, "HINT", FRAME + 10, FRAME + 134, canAnalyze, "hint", palette.btnHint);
+    }
 
-    // Match-score chip in the rail. Always shown when a game is active so the
-    // user can see W-B / target at a glance.
-    if (typeof scoreWhite === "number" && typeof scoreBlack === "number") {
+    if (!reviewTurnNumber && typeof scoreWhite === "number" && typeof scoreBlack === "number") {
       const chipX = FRAME + 6;
       const chipY = FRAME + 200;
       const chipW = RAIL - 24;
@@ -1064,7 +1072,12 @@ export default function BackgammonPixiBoard({
       const dy = BOARD_Y + BOARD_H / 2 - sz / 2;
       const d1 = board.dice.die_1;
       const d2 = board.dice.die_2;
-      if (isOpeningRoll) {
+      if (reviewTurnNumber) {
+        // Keep the point markers and checker paths clear during comparisons.
+        const x = FRAME + 40 - sz / 2;
+        drawDieFace(dice, x, FRAME + 170, sz, d1, false, 0);
+        drawDieFace(dice, x, FRAME + 234, sz, d2, false, 0);
+      } else if (isOpeningRoll) {
         // One die on each half of the board, centered horizontally — each
         // player can see their own roll on their side. Per-half dice center:
         // left half between rail and bar, right half between bar and tray.
