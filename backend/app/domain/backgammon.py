@@ -538,6 +538,8 @@ class GameState:
     winner: Optional[PlayerColor] = None
     dice_sequence: DiceSequence | None = None
     opening_turns: list[int] = field(default_factory=lambda: [0])
+    is_crawford: bool = False
+    crawford_used: bool = False
 
     def __post_init__(self) -> None:
         if self.turn_number < 1:
@@ -552,6 +554,40 @@ class GameState:
             raise ValueError(
                 "computer_turn_phase can only be set for VS_COMPUTER games"
             )
+
+    def start_next_cube_game(self) -> None:
+        """Center the cube after scoring and apply Crawford once per match."""
+        self.cube_value = 1
+        self.cube_owner = None
+        self.cube_offered_by = None
+        self.is_crawford = (
+            self.match_length > 1
+            and not self.crawford_used
+            and max(self.score_white, self.score_black) == self.match_length - 1
+        )
+        if self.is_crawford:
+            self.crawford_used = True
+
+    def cube_block_reason(self, player: PlayerColor) -> str | None:
+        """Return the reason a player cannot offer a double, or None if allowed."""
+        if self.winner is not None:
+            return "Match is already finished."
+        if player != self.current_turn:
+            return "Only current player may offer double."
+        if self.cube_offered_by is not None:
+            return "A cube offer is already pending."
+        if self.match_length == 1:
+            return "Doubling is disabled in a one-point match."
+        if self.is_crawford:
+            return "Doubling is disabled during the Crawford game."
+        if self.current_dice_roll is not None:
+            return "Offer double before rolling dice."
+        if self.cube_owner is not None and self.cube_owner != player:
+            return "You do not own the cube."
+        score = self.score_white if player == PlayerColor.WHITE else self.score_black
+        if score + self.cube_value >= self.match_length:
+            return "A win at this cube value already wins you the match."
+        return None
 
     @classmethod
     def new_game(

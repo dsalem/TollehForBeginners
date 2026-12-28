@@ -1,6 +1,6 @@
 # Tolleh — Backgammon for Beginners
 
-Play against the computer, share a board locally, or create an online lobby and give a friend the six-character code. Choose **How to play** for the rules. Tap a highlighted checker to use the active die, drag it to a highlighted destination, or choose a move from the list. Tap the dice to swap their order before moving. **Undo** changes your draft. **Finish turn** commits it.
+Play against the computer, share a board locally, or create an online lobby and give a friend the six-character code. Choose **How to play** for the rules. Tap a highlighted checker to use the active die, drag it to a highlighted destination, or choose a move from the list. Tap the dice to swap their order before moving. **Undo** takes back one checker move at a time. After your last move, **Done** appears to the left of **Undo**. Choose **Done** on the board or **Finish turn** in the panel to commit your turn.
 
 In computer games, **Get hint** suggests a continuation from your current draft. **Try** adds one checker move for you to review. Forced moves and passes play automatically. Open **Match review** to revisit mistakes and replay alternatives.
 
@@ -11,6 +11,16 @@ In a one-point match, hints and reviews use your chance of winning. A gammon or 
 After the match, choose **Review mistakes** to see the board and dice just before each mistake. Use the arrows to step between mistakes, or pick a move under **All turns**. Replay the move and compare it with the recommended play. **Results** returns to the final score. If you made no mistakes, choose **Review game** to browse all turns.
 
 Computer and online opponent turns play one move at a time. Use **Skip animation** to jump ahead or **Replay last turn** before rolling to see it again. Press Space to roll when the board is ready and no control has keyboard focus. Turn off **Pause to review mistakes** in a computer match for uninterrupted play. Feedback remains in **Match review**.
+
+## Doubling cube
+
+In a match to 3, 5, 7 or 9 points, the board rail shows the current stake and who owns the cube. Before rolling, choose **Double** or **Redouble** to preview the new stake. Confirm the offer or cancel it. The opening roll has already been made, so the first chance to double comes on the next turn.
+
+- **Take** doubles the stake and gives the receiver control of the next redouble. The player who offered still rolls next.
+- **Pass** concedes the game at the old stake. No extra roll is drawn. Choose **View board** to see the position before deciding, then reopen the offer.
+- The first game after either player reaches one point from victory is the **Crawford game**. The cube is locked for that game. Afterward, doubling is available again to a player who needs more than the current stake to win the match. See the [USBGF ruling guide, sections 4.4.8–4.4.9](https://usbgf.org/wp-content/uploads/2024/06/ruling-guide-2025-01.pdf#page=66).
+
+The computer can double, redouble, take or pass. It evaluates the board, score and current stake before rolling. All levels use the same cube evaluator. If GNU Backgammon is unavailable, the game uses a simpler estimate of the chance of winning the match.
 
 ## Computer difficulty
 

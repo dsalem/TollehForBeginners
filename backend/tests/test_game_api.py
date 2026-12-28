@@ -290,8 +290,19 @@ def test_computer_pr_grades_actual_play_separately_from_move_selection(monkeypat
     assert result["classification"] == "BLUNDER"
     assert result["explanation"] is None
     assert played["post_move_analysis"] is None
-    monkeypatch.setattr(main_module, "_choose_computer_cube_action", lambda game: "reject")
-    finished = client.post(path + "/cube/offer", json={"player": "WHITE"}).json()
+    # Finish the one-point match without adding a human grade to this review.
+    game = IN_MEMORY_GAMES[played["game_id"]]
+    game.board_state = BoardState.empty()
+    game.board_state.points[0] = Point(PlayerColor.WHITE, 1)
+    game.board_state.points[23] = Point(PlayerColor.BLACK, 1)
+    game.board_state.borne_off_counts.update({PlayerColor.WHITE: 14, PlayerColor.BLACK: 14})
+    game.current_dice_roll = DiceRoll(2, 1)
+    monkeypatch.setattr(main_module, "_build_post_move_analysis", lambda **kwargs: None)
+    finished = client.post(path + "/move", json={
+        "player": "WHITE", "dice_roll": {"die_1": 2, "die_2": 1},
+        "moves": [{"from_point": 1, "to_borne_off": True}],
+    }).json()
+    assert finished["winner"] == "WHITE"
     assert finished["move_history"][0]["analysis_result"] == result
     assert finished["post_game_review"]["blunders"] == 0
     assert finished["post_game_review"]["worst_move"] is None
@@ -702,78 +713,126 @@ def test_create_non_vs_game_rejects_computer_difficulty() -> None:
     )
 
 
-def test_cube_offer_vs_computer_auto_accepts_when_position_is_take(monkeypatch) -> None:
-    create_response = client.post(
-        "/games",
-        json={"mode": "VS_COMPUTER", "match_length": 5, "computer_difficulty": "EXPERT"},
-    )
-    game_id = create_response.json()["game_id"]
-
-    game = IN_MEMORY_GAMES[game_id]
+@pytest.mark.parametrize(
+    ("length", "score", "cube", "rolled", "reason"),
+    [
+        (1, 0, 1, False, "one-point"),
+        (5, 0, 1, True, "before rolling"),
+        (5, 3, 2, False, "already wins"),
+    ],
+)
+def test_cube_offer_enforces_displayed_block_reason(length, score, cube, rolled, reason):
+    created = client.post("/games", json={"mode": "LOCAL", "match_length": length}).json()
+    game = IN_MEMORY_GAMES[created["game_id"]]
+    path = f"/games/{game.game_id}"
     game.current_turn = PlayerColor.WHITE
-    game.current_dice_roll = None
-    game.cube_value = 1
+    game.score_white, game.cube_value = score, cube
+    if cube > 1:
+        game.cube_owner = PlayerColor.WHITE
+    if not rolled:
+        game.current_dice_roll = None
+    before = client.get(path).json()
+    assert before["is_crawford"] is False
+    assert reason in before["cube_block_reason"]
+    response = client.post(f"{path}/cube/offer", json={"player": "WHITE"})
+    assert response.status_code == 400
+    assert response.json()["detail"] == before["cube_block_reason"]
+    assert client.get(path).json() == before
 
-    def fake_eval(_board: BoardState, _player: PlayerColor) -> EvaluationResult:
-        return EvaluationResult(
-            equity=0.05,
-            win_probability=0.52,
-            gammon_win_probability=0.08,
-            backgammon_win_probability=0.01,
-            lose_probability=0.48,
-            gammon_lose_probability=0.07,
-            backgammon_lose_probability=0.01,
-        )
 
-    monkeypatch.setattr("backend.app.main.ENGINE.evaluate_position", fake_eval)
+@pytest.fixture
+def white_cube_turn(monkeypatch):
+    """Start White's turn after the computer has played its opening 2-1."""
+    dice = iter([1, 2, 3, 1, 6, 4])
+    monkeypatch.setattr(main_module, "randint", lambda a, b: next(dice))
+    monkeypatch.setattr(main_module, "monotonic", lambda: now)
+    monkeypatch.setattr(main_module, "ENGINE", DummyEngine())
+    monkeypatch.setattr(main_module, "COMPUTER_RANKING_ENGINE", DummyEngine())
+    now = 0.0
+    created = client.post("/games", json={
+        "mode": "VS_COMPUTER", "match_length": 5, "computer_difficulty": "EXPERT",
+    }).json()
+    path = f"/games/{created['game_id']}"
+    assert client.post(f"{path}/computer/step").json()["current_turn"] == "BLACK"
+    now = 1.0
+    assert client.post(f"{path}/computer/step").json()["current_turn"] == "WHITE"
+    now = 2.0
+    assert client.get(path).json()["cube_block_reason"] is None
+    return path
 
-    response = client.post(
-        f"/games/{game_id}/cube/offer",
-        json={"player": "WHITE"},
-    )
+
+def test_human_can_drop_computers_redouble_but_cannot_act_as_black(monkeypatch, white_cube_turn):
+    path = white_cube_turn
+    monkeypatch.setattr(main_module, "decide_cube", lambda game: "accept" if game.cube_offered_by else "offer")
+    taken = client.post(f"{path}/cube/offer", json={"player": "WHITE"}).json()
+    assert taken["cube_owner"] == "BLACK" and taken["cube_value"] == 2
+    client.post(f"{path}/roll").raise_for_status()
+    move = client.get(f"{path}/legal-moves").json()["moves"][0]
+    client.post(f"{path}/move", json=move).raise_for_status()
+    assert client.post(f"{path}/cube/offer", json={"player": "BLACK"}).status_code == 403
+    offered = client.post(f"{path}/computer/step").json()
+    assert offered["cube_offered_by"] == "BLACK" and offered["current_dice_roll"] is None
+    pretend = client.post(f"{path}/cube/respond", json={"player": "BLACK", "action": "accept"})
+    assert pretend.status_code == 403
+    assert client.get(path).json() == offered
+    drop = {"player": "WHITE", "action": "reject"}
+    result = client.post(f"{path}/cube/respond", json=drop).json()
+    assert result["score"] == {"WHITE": 0, "BLACK": 2}
+    assert result["cube_value"] == 1 and result["cube_owner"] is None
+    assert result["cube_offered_by"] is None
+    assert result["current_dice_roll"] == {"die_1": 6, "die_2": 4}
+    assert client.post(f"{path}/cube/respond", json=drop).status_code == 400
+
+
+def test_cube_offer_vs_computer_auto_accepts_when_position_is_take(monkeypatch, white_cube_turn) -> None:
+    def take(position):
+        assert position.cube_offered_by == PlayerColor.WHITE
+        return "accept"
+
+    monkeypatch.setattr(main_module, "decide_cube", take)
+
+    response = client.post(f"{white_cube_turn}/cube/offer", json={"player": "WHITE"})
     assert response.status_code == 200
     body = response.json()
     assert body["cube_offered_by"] is None
     assert body["cube_value"] == 2
     assert body["cube_owner"] == "BLACK"
+    assert body["current_turn"] == "WHITE"
+    assert body["current_dice_roll"] is None
+    assert "own" in body["cube_block_reason"]
+    assert client.post(f"{white_cube_turn}/cube/offer", json={"player": "WHITE"}).status_code == 400
 
 
-def test_cube_offer_vs_computer_auto_rejects_when_position_is_pass(monkeypatch) -> None:
-    create_response = client.post(
-        "/games",
-        json={"mode": "VS_COMPUTER", "match_length": 5, "computer_difficulty": "EXPERT"},
-    )
-    game_id = create_response.json()["game_id"]
+def test_cube_offer_vs_computer_auto_rejects_when_position_is_pass(monkeypatch, white_cube_turn) -> None:
+    def drop(position):
+        assert position.cube_offered_by == PlayerColor.WHITE
+        return "reject"
 
-    game = IN_MEMORY_GAMES[game_id]
-    game.current_turn = PlayerColor.WHITE
-    game.current_dice_roll = None
-    game.cube_value = 1
-    game.score_white = 0
-    game.score_black = 0
+    monkeypatch.setattr(main_module, "decide_cube", drop)
 
-    def fake_eval(_board: BoardState, _player: PlayerColor) -> EvaluationResult:
-        return EvaluationResult(
-            equity=-0.60,
-            win_probability=0.22,
-            gammon_win_probability=0.03,
-            backgammon_win_probability=0.00,
-            lose_probability=0.78,
-            gammon_lose_probability=0.18,
-            backgammon_lose_probability=0.03,
-        )
-
-    monkeypatch.setattr("backend.app.main.ENGINE.evaluate_position", fake_eval)
-
-    response = client.post(
-        f"/games/{game_id}/cube/offer",
-        json={"player": "WHITE"},
-    )
+    response = client.post(f"{white_cube_turn}/cube/offer", json={"player": "WHITE"})
     assert response.status_code == 200
     body = response.json()
     assert body["cube_offered_by"] is None
     assert body["cube_value"] == 1
-    assert body["score"]["WHITE"] == 1
+    assert body["cube_owner"] is None
+    assert body["score"] == {"WHITE": 1, "BLACK": 0}
+    assert body["current_dice_roll"] is not None
+
+
+def test_computer_cannot_accept_a_stale_offer_after_white_rolls(monkeypatch, white_cube_turn):
+    def roll_before_evaluation_finishes(position):
+        assert position.cube_offered_by == PlayerColor.WHITE
+        client.post(f"{white_cube_turn}/roll").raise_for_status()
+        return "accept"
+
+    monkeypatch.setattr(main_module, "decide_cube", roll_before_evaluation_finishes)
+    response = client.post(f"{white_cube_turn}/cube/offer", json={"player": "WHITE"})
+    assert response.status_code == 409
+    game = client.get(white_cube_turn).json()
+    assert game["current_dice_roll"] == {"die_1": 3, "die_2": 1}
+    assert game["cube_value"] == 1 and game["cube_owner"] is None
+    assert game["cube_offered_by"] is None
 
 
 @pytest.mark.parametrize(

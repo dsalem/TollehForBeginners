@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   type FederatedPointerEvent,
   Application,
@@ -18,6 +18,7 @@ import type {
 } from "../lib/boardAdapter";
 import { palette, alpha, stroke, dim, typography } from "../lib/theme";
 import RollButton from "./RollButton";
+import TurnActionButton from "./TurnActionButton";
 import type { Flight, Slot } from "../lib/turnPlayback";
 import { playFlight, tossDice, type Anchor } from "../lib/boardMotion";
 import {
@@ -30,7 +31,7 @@ import {
   drawDieFace,
 } from "../lib/boardArt";
 
-type BoardAction = "roll" | "done" | "pass" | "undo" | "double" | "hint" | "menu";
+type BoardAction = "roll" | "done" | "pass" | "undo" | "hint" | "menu";
 
 type Props = {
   board: RendererBoardState | null;
@@ -38,7 +39,7 @@ type Props = {
   canRoll: boolean;
   canSubmit: boolean;
   canUndo: boolean;
-  canDouble: boolean;
+  cube?: ReactNode;
   canAnalyze: boolean;
   submitLabel: "DONE" | "PASS";
   draggableMoves: SingleCheckerMovePayload[] | null;
@@ -444,7 +445,7 @@ export default function BackgammonPixiBoard({
   canRoll,
   canSubmit,
   canUndo,
-  canDouble,
+  cube,
   canAnalyze,
   submitLabel,
   draggableMoves,
@@ -636,12 +637,8 @@ export default function BackgammonPixiBoard({
     draggableMoves,
     mover,
     canSwapDice,
-    canRoll,
-    canSubmit,
     canUndo,
-    canDouble,
     canAnalyze,
-    submitLabel,
     bestArrows,
     arrowsVisible,
     reviewTurnNumber,
@@ -702,32 +699,6 @@ export default function BackgammonPixiBoard({
     }
     root.addChild(button);
     addText(root, label, x + 36, y + 23, 14, palette.textOnRail).anchor.set(0.5);
-  };
-
-  /** Big pill-shaped action button — used for the primary "what to do next"
-   *  button that floats next to the dice. Only one of these is visible at a
-   *  time so it always reads as the obvious next action. */
-  const drawBigAction = (
-    root: Container,
-    label: string,
-    x: number,
-    y: number,
-    action: BoardAction,
-    fill: number,
-  ) => {
-    const W = 150;
-    const H = 70;
-    const button = new Graphics();
-    button
-      .roundRect(x, y, W, H, 35)
-      .fill({ color: fill, alpha: 1 })
-      .stroke({ color: palette.btnDefaultEdge, width: 3, alpha: alpha.strokeButton });
-    button.eventMode = "static";
-    button.cursor = "pointer";
-    button.hitArea = new Rectangle(x, y, W, H);
-    button.on("pointerup", () => onAction(action));
-    root.addChild(button);
-    addText(root, label, x + W / 2, y + H / 2, 26, palette.textOnRail).anchor.set(0.5);
   };
 
   const drawArrowOverlay = () => {
@@ -1130,17 +1101,6 @@ export default function BackgammonPixiBoard({
       }
     }
 
-    const bigBtnX = BOARD_X + BOARD_W - 158;
-    const bigBtnY = BOARD_Y + BOARD_H / 2 - 35;
-    if (canDouble && matchLength !== 1) {
-      drawAction(root, "DBL", bigBtnX + 36, bigBtnY - 60, true, "double", palette.btnDouble);
-    }
-    if (canSubmit) {
-      drawBigAction(root, submitLabel, bigBtnX, bigBtnY, "done", palette.btnSubmit);
-    } else if (canUndo) {
-      drawBigAction(root, "UNDO", bigBtnX, bigBtnY, "undo", palette.btnUndoRight);
-    }
-
     // Pixi lets passive children inherit an interactive parent's hit test.
     // Route presses through the stone, point art and labels to the actual
     // zone underneath them. Dice have their own interactive children.
@@ -1155,6 +1115,7 @@ export default function BackgammonPixiBoard({
   return (
     <div ref={shellRef} className="pixi-board-shell">
       <div ref={hostRef} className="pixi-board-host" />
+      {cube}
       <button
         type="button"
         className="rail-dice-report"
@@ -1171,6 +1132,27 @@ export default function BackgammonPixiBoard({
       </button>
       {(canRoll || rolling) && (
         <RollButton onBoard rolling={rolling} disabled={!canRoll} onRoll={() => onAction("roll")} />
+      )}
+      {/* Undo keeps its own slot even on the last move. */}
+      {(canUndo || canSubmit) && (
+        <div className="board-turn-actions" role="group" aria-label="Board turn actions">
+          {canSubmit && (
+            <TurnActionButton onClick={() => onAction(submitLabel === "PASS" ? "pass" : "done")}>
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="m4 12 5 5L20 6" />
+              </svg>
+              {submitLabel === "PASS" ? "Pass" : "Done"}
+            </TurnActionButton>
+          )}
+          {canUndo && (
+            <TurnActionButton className="board-undo" onClick={() => onAction("undo")}>
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M9 4 3 10l6 6M3 10h10c5 0 8 3 8 9" />
+              </svg>
+              Undo
+            </TurnActionButton>
+          )}
+        </div>
       )}
       <button
         type="button"

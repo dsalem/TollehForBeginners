@@ -10,6 +10,8 @@ const BackgammonPixiBoard = dynamic(() => import("./components/BackgammonPixiBoa
 import StartGameOverlay from "./components/StartGameOverlay";
 import MistakeCard from "./components/MistakeCard";
 import GameOverBanner from "./components/GameOverBanner";
+import TurnActionButton from "./components/TurnActionButton";
+import DoublingCube from "./components/DoublingCube";
 import DiceReport from "./components/DiceReport";
 import LuckAnalysis from "./components/LuckAnalysis";
 import MatchLuck from "./components/MatchLuck";
@@ -124,6 +126,8 @@ type GameStateResponse = {
   cube_value: number;
   cube_owner: PlayerColor | null;
   cube_offered_by: PlayerColor | null;
+  is_crawford: boolean;
+  cube_block_reason: string | null;
   turn_history: TurnMoveResponse[];
   move_history: TurnHistoryEntryResponse[];
   winner: PlayerColor | null;
@@ -505,6 +509,7 @@ export default function Home() {
   const hostStart = useRef<DiceStart | null>(null);
   const dice = useDiceReport(game, ledger);
   const [reportOpen, setReportOpen] = useState(false);
+  const [confirmingDouble, setConfirmingDouble] = useState(false);
   const [luck, setLuck] = useState<LuckSummary | "failed" | null>(null);
   const [luckRetry, setLuckRetry] = useState(0);
   const completedId = game?.winner ? game.game_id : null;
@@ -753,6 +758,7 @@ export default function Home() {
     !watching &&
     game?.mode === "VS_COMPUTER" &&
     game.current_turn === "BLACK" &&
+    !game.cube_offered_by &&
     game.winner === null;
   const isTurnLocked =
     watching ||
@@ -773,16 +779,6 @@ export default function Home() {
       : null;
   const legalReady = Boolean(rollKey && legal?.key === rollKey);
   const legalTurns = useMemo(() => (legalReady && legal ? legal.moves : []), [legalReady, legal]);
-  const canOfferDouble = Boolean(
-    game &&
-    !flight &&
-    !isTurnLocked &&
-    !game.current_dice_roll &&
-    !isBusy &&
-    !awaitingReviewAck &&
-    !game.cube_offered_by &&
-    (game.cube_owner === null || game.cube_owner === game.current_turn),
-  );
   const cubeOfferedToMe = Boolean(
     game &&
     game.cube_offered_by &&
@@ -1283,7 +1279,7 @@ export default function Home() {
 
   const participant = isOnlineGame ? `?player_id=${encodeURIComponent(onlinePlayerId ?? "")}` : "";
   const handleOfferDouble = async () => {
-    if (!game) {
+    if (!game || !canOfferDouble) {
       return;
     }
     setIsBusy(true);
@@ -1294,6 +1290,7 @@ export default function Home() {
         method: "POST",
         body: JSON.stringify({ player: game.current_turn }),
       });
+      setConfirmingDouble(false);
       setGame(updated);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Could not offer double.");
@@ -2009,6 +2006,13 @@ export default function Home() {
     !isTurnLocked && !isBusy && !awaitingReviewAck && !historyFlight && !hasBetterPostMove;
   const canAct = canTap && !flight;
   const canRoll = !!game && canAct && !currentDice;
+  const canOfferDouble = Boolean(
+    canRoll && game && game.match_length > 1 && !game.is_crawford && !game.cube_block_reason &&
+    (!game.cube_owner || game.cube_owner === game.current_turn),
+  );
+  useEffect(() => {
+    if (!canOfferDouble && !isBusy) setConfirmingDouble(false);
+  }, [canOfferDouble, isBusy]);
   const activePlayer = watching ? entry!.player : (reviewedEntry?.player ?? game?.current_turn);
   useEffect(() => {
     if (!canRoll) return;
@@ -2145,9 +2149,13 @@ export default function Home() {
           bigger die can take off your farthest checker.
         </p>
         <p>
-          <b>Play a match.</b> Before rolling, offer a double to raise the stakes. Declining
-          concedes the current game at its old value. A gammon scores twice the stakes and a
-          backgammon scores three times.
+          <b>Double before rolling.</b> In longer matches, either player can offer the centered
+          cube. Take to double the stakes and own the next redouble, or pass to give up the game
+          at its current value. A gammon scores twice the stakes and a backgammon scores three times.
+        </p>
+        <p>
+          <b>Crawford game.</b> The first time a player is one point from winning the match,
+          the cube is locked for one game. You can’t double if a single win already wins you the match.
         </p>
         <p>
           <b>Check the dice.</b> Open the Dice report to compare rolls. Select a completed turn
@@ -2194,8 +2202,10 @@ export default function Home() {
                 <>Before turn {reviewTurnNumber} · {playerName(reviewedEntry.player)}</>
               ) : (
                 <>
-                  First to {game.match_length} · Cube ×{game.cube_value}{" "}
-                  {game.cube_owner && `(${playerName(game.cube_owner)})`}
+                  First to {game.match_length}
+                  {game.match_length > 1 && (game.is_crawford
+                    ? " · Crawford · No doubling"
+                    : ` · Cube ×${game.cube_value} · ${game.cube_owner ? playerName(game.cube_owner) : "Centered"}`)}
                 </>
               )}
             </span>
@@ -2230,7 +2240,21 @@ export default function Home() {
                 canRoll={canRoll}
                 canSubmit={canSubmit}
                 canUndo={canUndo}
-                canDouble={canAct && canOfferDouble}
+                cube={game.match_length > 1 && !reviewedEntry && !game.winner && (
+                  <DoublingCube
+                    key={game.game_id}
+                    game={game}
+                    name={playerName}
+                    canOffer={canOfferDouble}
+                    confirming={confirmingDouble && !game.cube_offered_by}
+                    incoming={cubeOfferedToMe && !watching && !awaitingReviewAck}
+                    busy={isBusy}
+                    error={error}
+                    onConfirm={setConfirmingDouble}
+                    onOffer={handleOfferDouble}
+                    onRespond={handleRespondDouble}
+                  />
+                )}
                 canAnalyze={canHint}
                 submitLabel={isForcedPassTurn ? "PASS" : "DONE"}
                 bestArrows={
@@ -2297,10 +2321,6 @@ export default function Home() {
                   }
                   if (action === "undo") {
                     handleUndoDraftMove();
-                    return;
-                  }
-                  if (action === "double") {
-                    void handleOfferDouble();
                     return;
                   }
                   if (action === "menu") {
@@ -2400,28 +2420,6 @@ export default function Home() {
                     );
                   })()
                 : null}
-              {game.cube_offered_by && (
-                <div className="cube paper" role="status">
-                  {cubeOfferedToMe ? (
-                    <>
-                      <b>
-                        {!isOnlineGame && playerName(opponent(game.cube_offered_by)) + ", "}Accept a
-                        double to {game.cube_value * 2}?
-                      </b>
-                      <div className="row">
-                        <button disabled={isBusy} onClick={() => handleRespondDouble("accept")}>
-                          Accept
-                        </button>
-                        <button disabled={isBusy} onClick={() => handleRespondDouble("reject")}>
-                          Decline · lose {game.cube_value}
-                        </button>
-                      </div>
-                    </>
-                  ) : (
-                    "Waiting for your opponent to respond…"
-                  )}
-                </div>
-              )}
             </div>
             <aside className="turn paper">
               <div aria-live="polite">
@@ -2509,9 +2507,9 @@ export default function Home() {
                     ) : !currentDice ? (
                       <>
                         <RollButton rolling={rolling} disabled={!canRoll} onRoll={handleRollDice} />
-                        {canOfferDouble && game.match_length > 1 && (
-                          <button onClick={handleOfferDouble}>
-                            Offer double to {game.cube_value * 2}
+                        {canOfferDouble && (
+                          <button onClick={() => setConfirmingDouble(true)} aria-haspopup="dialog">
+                            Offer {game.cube_value === 1 ? "double" : "redouble"} to {game.cube_value * 2}
                           </button>
                         )}
                       </>
@@ -2527,19 +2525,32 @@ export default function Home() {
                         {pendingMoves.length > 0 && (
                           <div className="draft">{pendingMoves.map(moveToLabel).join(" · ")}</div>
                         )}
-                        {isDraftComplete || isForcedPassTurn ? (
-                          <button
-                            className="primary"
-                            disabled={!canSubmit}
-                            onClick={handleSubmitMove}
-                          >
-                            {isBusy
-                              ? "Checking move…"
-                              : isForcedPassTurn
-                                ? "Pass turn"
-                                : "Finish turn"}
-                          </button>
-                        ) : (
+                        <div className="row draft-actions">
+                          {isDraftComplete || isForcedPassTurn ? (
+                            <TurnActionButton
+                              className="primary"
+                              disabled={!canSubmit}
+                              onClick={handleSubmitMove}
+                            >
+                              {isBusy ? "Checking move…" : isForcedPassTurn ? "Pass turn" : "Finish turn"}
+                            </TurnActionButton>
+                          ) : game.mode === "VS_COMPUTER" && (
+                            <button
+                              disabled={!canHint}
+                              onClick={() =>
+                                analysis ? setAnalysis(null) : handleAnalyzePosition()
+                              }
+                            >
+                              {isBusy ? "Thinking…" : analysis ? "Hide hint" : "Get hint"}
+                            </button>
+                          )}
+                          {!isForcedPassTurn && (canUndo || pendingMoves.length > 0) && (
+                            <TurnActionButton className="panel-undo" disabled={!canUndo} onClick={handleUndoDraftMove}>
+                              Undo
+                            </TurnActionButton>
+                          )}
+                        </div>
+                        {!isDraftComplete && !isForcedPassTurn && (
                           <>
                             <p>
                               {barAllowedAsSource
@@ -2561,19 +2572,6 @@ export default function Home() {
                             {analysisError && <p role="alert">{analysisError}</p>}
                           </>
                         )}
-                        <div className="row">
-                          {canUndo && <button onClick={handleUndoDraftMove}>Undo</button>}
-                          {game.mode === "VS_COMPUTER" && !isDraftComplete && !isForcedPassTurn && (
-                            <button
-                              disabled={!canHint}
-                              onClick={() =>
-                                analysis ? setAnalysis(null) : handleAnalyzePosition()
-                              }
-                            >
-                              {isBusy ? "Thinking…" : analysis ? "Hide hint" : "Get hint"}
-                            </button>
-                          )}
-                        </div>
                         {!!allowedNextMoves.length && (
                           <div className="choices" role="group" aria-label="Legal moves">
                             {allowedNextMoves.map((move) => {

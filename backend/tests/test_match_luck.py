@@ -118,25 +118,39 @@ def test_endpoint_requires_finished_match_and_counts_cube_drop(monkeypatch):
     monkeypatch.setattr(main, "GAME_MOVE_HISTORY", {})
     monkeypatch.setattr(main, "SNAPSHOTS", None)
     monkeypatch.setattr(main, "_build_post_move_analysis", lambda **kwargs: None)
-    dice = iter([3, 1])
+    dice = iter([3, 1, 3, 1, 2, 1])
     monkeypatch.setattr(main, "randint", lambda a, b: next(dice))
     client = TestClient(main.app)
     assert client.get("/games/missing/match-luck").status_code == 404
-    game = client.post("/games", json={"mode": "LOCAL"}).json()
+    game = client.post("/games", json={"mode": "LOCAL", "match_length": 3}).json()
     path = f"/games/{game['game_id']}"
-    assert client.post(f"{path}/move", json={
+    opening = {
         "player": "WHITE", "dice_roll": game["current_dice_roll"],
         "moves": [{"from_point": 8, "to_point": 5}, {"from_point": 6, "to_point": 5}],
-    }).status_code == 200
+    }
+    assert client.post(f"{path}/move", json=opening).status_code == 200
     assert client.get(f"{path}/match-luck").status_code == 409
     assert client.post(f"{path}/cube/offer", json={"player": "BLACK"}).status_code == 200
-    end = client.post(f"{path}/cube/respond", json={"player": "WHITE", "action": "reject"})
+    drop = client.post(f"{path}/cube/respond", json={"player": "WHITE", "action": "reject"})
+    assert drop.json()["score"] == {"BLACK": 1, "WHITE": 0}
+    assert client.get(f"{path}/match-luck").status_code == 409
+
+    # A legal drop cannot win the match. Finish game two with a gammon.
+    assert client.post(f"{path}/move", json=opening).status_code == 200
+    board = BoardState.empty()
+    board.points[23], board.points[5] = Point(BLACK, 1), Point(WHITE, 15)
+    board.borne_off_counts[BLACK] = 14
+    main.IN_MEMORY_GAMES[game["game_id"]].board_state = board
+    roll = client.post(f"{path}/roll").json()["dice_roll"]
+    end = client.post(f"{path}/move", json={
+        "player": "BLACK", "dice_roll": roll, "moves": [{"from_point": 24, "to_borne_off": True}],
+    })
     assert end.json()["winner"] == "BLACK"
     response = client.get(f"{path}/match-luck")
     assert response.status_code == 200
     result = response.json()
     assert result["method"] in ("gnu", "basic")
     assert result["basis"] == ("match" if result["method"] == "gnu" else "game")
-    assert result["games"] == result["drops"] == len(result["turns"]) == 1
+    assert (result["games"], result["drops"], len(result["turns"])) == (2, 1, 3)
     assert result["turns"][0]["before"] == pytest.approx(0.5)
     assert client.get(path).json() == end.json()

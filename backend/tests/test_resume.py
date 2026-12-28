@@ -1,9 +1,12 @@
 """Exercise the first request after a sleeping game server starts up again."""
 
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 
 from backend.app import main
+from backend.app.domain import BoardState, PlayerColor, Point
 from backend.app.snapshots import SnapshotStore
 
 
@@ -107,6 +110,59 @@ def test_online_lobby_players_cube_and_socket_survive_restart(restart):
     assert restored["cube_owner"] == "WHITE"
     assert restored["cube_value"] == 2
     assert restored["cube_offered_by"] is None
+
+
+@pytest.mark.parametrize("legacy_snapshot", [False, True])
+def test_redouble_drop_starts_one_crawford_game_across_restarts(restart, monkeypatch, legacy_snapshot):
+    # White opens all three games with 2-1. Black rolls 4-5 in the first two.
+    dice = iter([2, 1, 4, 5, 2, 1, 4, 5, 2, 1])
+    monkeypatch.setattr(main, "randint", lambda a, b: next(dice))
+    created = client.post("/games", json={"mode": "LOCAL", "match_length": 3}).json()
+    path = f"/games/{created['game_id']}"
+
+    def resume():
+        if legacy_snapshot:
+            # Old saves have scores and historical match contexts, but no Crawford flags.
+            key = "game:" + created["game_id"]
+            saved = json.loads(main.SNAPSHOTS.load(key))
+            del saved[0]["is_crawford"], saved[0]["crawford_used"]
+            main.SNAPSHOTS.save({key: json.dumps(saved).encode()})
+        restart()
+
+    assert client.post(f"{path}/move", json=WHITE_OPENING).json()["cube_block_reason"] is None
+    client.post(f"{path}/cube/offer", json={"player": "BLACK"}).raise_for_status()
+    assert client.post(f"{path}/roll").status_code == 400
+    taken = client.post(f"{path}/cube/respond", json={"player": "WHITE", "action": "accept"}).json()
+    assert taken["cube_owner"] == "WHITE" and taken["cube_value"] == 2
+    client.post(f"{path}/roll").raise_for_status()
+    move = client.get(f"{path}/legal-moves").json()["moves"][0]
+    assert client.post(f"{path}/move", json=move).json()["cube_block_reason"] is None
+    client.post(f"{path}/cube/offer", json={"player": "WHITE"}).raise_for_status()
+    dropped = client.post(f"{path}/cube/respond", json={"player": "BLACK", "action": "reject"}).json()
+    assert dropped["score"] == {"WHITE": 2, "BLACK": 0}
+    assert dropped["cube_owner"] is None and dropped["cube_value"] == 1
+    assert dropped["is_crawford"] is True
+    resume()
+    assert client.get(path).json() == dropped
+    crawford = client.post(f"{path}/move", json=WHITE_OPENING).json()
+    assert "Crawford" in crawford["cube_block_reason"]
+    assert client.post(f"{path}/cube/offer", json={"player": "BLACK"}).status_code == 400
+
+    # Black wins a single in Crawford. Only the trailer can now double.
+    board = BoardState.empty()
+    board.points[0], board.points[23] = Point(PlayerColor.WHITE, 1), Point(PlayerColor.BLACK, 1)
+    board.borne_off_counts.update({PlayerColor.WHITE: 14, PlayerColor.BLACK: 14})
+    main.IN_MEMORY_GAMES[created["game_id"]].board_state = board
+    roll = client.post(f"{path}/roll").json()["dice_roll"]
+    won = client.post(f"{path}/move", json={
+        "player": "BLACK", "dice_roll": roll, "moves": [{"from_point": 24, "to_borne_off": True}],
+    }).json()
+    assert won["score"] == {"WHITE": 2, "BLACK": 1}
+    assert won["is_crawford"] is False
+    resume()
+    after = client.post(f"{path}/move", json=WHITE_OPENING).json()
+    assert after["is_crawford"] is False and after["cube_block_reason"] is None
+    assert client.post(f"{path}/cube/offer", json={"player": "BLACK"}).status_code == 200
 
 
 @pytest.mark.parametrize("trigger", ["", "/legal-moves", "/computer/step"])

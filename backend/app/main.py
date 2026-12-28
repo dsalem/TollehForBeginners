@@ -42,6 +42,7 @@ from .engine import (
 )
 from . import stats_db
 from . import dice as fair_dice
+from .cube import decide_cube
 from .luck import LuckAnalysis, analyze_luck
 from .match_luck import MatchLuck, summarize
 from .snapshots import SnapshotStore
@@ -302,6 +303,8 @@ class GameStateResponse(BaseModel):
     cube_value: int
     cube_owner: PlayerColor | None
     cube_offered_by: PlayerColor | None
+    is_crawford: bool
+    cube_block_reason: str | None
     turn_history: list[TurnMoveResponse]
     move_history: list["TurnHistoryEntryResponse"] = Field(default_factory=list)
     winner: PlayerColor | None
@@ -612,6 +615,8 @@ def _serialize_game_state(
         cube_value=game.cube_value,
         cube_owner=game.cube_owner,
         cube_offered_by=game.cube_offered_by,
+        is_crawford=game.is_crawford,
+        cube_block_reason=game.cube_block_reason(game.current_turn),
         turn_history=[_serialize_turn_move(turn) for turn in game.turn_history],
         move_history=[
             _serialize_turn_history_entry(entry)
@@ -660,6 +665,8 @@ def _find_game(game_id: str) -> GameState | None:
             data = SNAPSHOTS.load(f"game:{game_id}")
             if data is not None:
                 game, history, session = _match_json.validate_json(data)
+                if b'"crawford_used"' not in data:
+                    _restore_legacy_crawford(game, history)
                 # A monotonic deadline from the previous process is meaningless.
                 if game.computer_turn_ready_at is not None:
                     game.computer_turn_ready_at = 0.0
@@ -668,6 +675,20 @@ def _find_game(game_id: str) -> GameState | None:
                     ONLINE_GAME_SESSIONS[game_id] = session
                 IN_MEMORY_GAMES[game_id] = game
         return game
+
+
+def _restore_legacy_crawford(game: GameState, history: list[TurnHistoryEntry]) -> None:
+    """Recover a first one-away game without undoing any existing cube action."""
+    scores = game.score_white, game.score_black
+    if game.match_length == 1 or max(scores) != game.match_length - 1:
+        return
+    game.crawford_used = True
+    if min(scores) == max(scores) or game.cube_value > 1 or game.cube_offered_by:
+        return
+    game.is_crawford = not any(
+        entry.match_context and 1 in entry.match_context[:2]
+        for entry in history[:game.opening_turns[-1]]
+    )
 
 
 def _find_lobby(code: str) -> OnlineLobby | None:
@@ -810,9 +831,7 @@ def _start_next_game_in_match(game: GameState, starting_player: PlayerColor) -> 
     game.board_state = BoardState.initial()
     game.current_turn = starting_player
     game.current_dice_roll = None
-    game.cube_value = 1
-    game.cube_owner = None
-    game.cube_offered_by = None
+    game.start_next_cube_game()
     game.computer_turn_phase = ComputerTurnPhase.IDLE if game.mode == GameMode.VS_COMPUTER else None
     game.computer_turn_ready_at = None
     game.pending_computer_turn = None
@@ -979,32 +998,6 @@ def _apply_match_context_to_analysis(
     )
 
 
-def _choose_computer_cube_action(game: GameState) -> str:
-    """Return 'accept' or 'reject' for a pending cube offer to the computer."""
-    responder = BoardState.opponent(game.cube_offered_by or COMPUTER_PLAYER)
-    responder_eval = ENGINE.evaluate_position(game.board_state, responder)
-
-    responder_need = max(1, game.match_length - _score_for(game, responder))
-    offerer = BoardState.opponent(responder)
-    offerer_need = max(1, game.match_length - _score_for(game, offerer))
-
-    # Use conservative proxy only when context is meaningful.
-    if _should_apply_match_proxy(
-        game,
-        points_to_win_player=responder_need,
-        points_to_win_opponent=offerer_need,
-    ):
-        adjusted_equity = _match_adjusted_equity(
-            responder_eval,
-            cube_value=game.cube_value,
-            points_to_win_player=responder_need,
-            points_to_win_opponent=offerer_need,
-        )
-    else:
-        adjusted_equity = responder_eval.equity
-
-    # Approximate take-point threshold for this simplified cubeful decision.
-    return "accept" if adjusted_equity >= -0.20 else "reject"
 
 
 def _board_features(board: BoardState, player: PlayerColor) -> dict:
@@ -1298,8 +1291,6 @@ def _apply_turn_and_advance(game: GameState, turn_move: TurnMove) -> None:
             game.winner = turn_move.player
             game.current_dice_roll = None
             game.cube_offered_by = None
-            game.cube_owner = None
-            game.cube_value = 1
             game.computer_turn_phase = (
                 ComputerTurnPhase.IDLE if game.mode == GameMode.VS_COMPUTER else None
             )
@@ -1390,7 +1381,7 @@ def _computer_review(game: GameState, play: TurnMove) -> PostMoveAnalysisRespons
 
 
 def _progress_computer_turn(game: GameState) -> None:
-    if game.mode != GameMode.VS_COMPUTER or game.winner is not None:
+    if game.mode != GameMode.VS_COMPUTER or game.winner or game.cube_offered_by:
         return
 
     # GET, legal-move polling and /computer/step can overlap during ranking.
@@ -1400,9 +1391,9 @@ def _progress_computer_turn(game: GameState) -> None:
             return
         _advancing.add(game.game_id)
     try:
-        before = game.computer_turn_phase
+        before = game.computer_turn_phase, game.cube_offered_by
         _advance_computer_phase(game)
-        if game.computer_turn_phase != before:
+        if (game.computer_turn_phase, game.cube_offered_by) != before:
             _save_game(game)
     finally:
         with _restore_lock:
@@ -1423,6 +1414,9 @@ def _advance_computer_phase(game: GameState) -> None:
 
     if phase == ComputerTurnPhase.IDLE:
         if game.current_dice_roll is None:
+            if game.cube_block_reason(COMPUTER_PLAYER) is None and decide_cube(game) == "offer":
+                game.cube_offered_by = COMPUTER_PLAYER
+                return
             game.computer_turn_phase = ComputerTurnPhase.ROLLING
             game.current_dice_roll = DiceRoll(*_draw_pair(game))
             game.last_computer_roll = game.current_dice_roll
@@ -1678,40 +1672,48 @@ def create_game(request: CreateGameRequest) -> GameStateResponse:
     return _serialize_game_state(game)
 
 
+def _resolve_cube(game: GameState, action: str) -> None:
+    offerer = game.cube_offered_by
+    assert offerer is not None
+    if action == "accept":
+        game.cube_value *= 2
+        game.cube_owner = BoardState.opponent(offerer)
+        game.cube_offered_by = None
+        return
+
+    # Passing concedes this game at the old stake. No turn or dice are consumed.
+    _set_score_for(game, offerer, _score_for(game, offerer) + game.cube_value)
+    if _score_for(game, offerer) >= game.match_length:
+        game.winner = offerer
+        game.cube_offered_by = None
+    else:
+        _start_next_game_in_match(game, starting_player=offerer)
+
+
 @app.post("/games/{game_id}/cube/offer", response_model=GameStateResponse)
 async def offer_double(
     game_id: str, request: CubeActionRequest, player_id: str | None = None
 ) -> GameStateResponse:
     game = _get_game_or_404(game_id)
-    if game.winner is not None:
-        raise HTTPException(status_code=400, detail="Match is already finished.")
     if game.mode == GameMode.ONLINE_MULTIPLAYER:
         _require_online_player(game, player_id, require_current_turn=True)
-    if request.player != game.current_turn:
-        raise HTTPException(status_code=400, detail="Only current player may offer double.")
-    if game.cube_offered_by is not None:
-        raise HTTPException(status_code=400, detail="A cube offer is already pending.")
-    if game.current_dice_roll is not None:
-        raise HTTPException(status_code=400, detail="Offer double before rolling dice.")
-    if game.cube_owner is not None and game.cube_owner != request.player:
-        raise HTTPException(status_code=400, detail="You do not own the cube.")
-    game.cube_offered_by = request.player
+    if game.mode == GameMode.VS_COMPUTER and request.player == COMPUTER_PLAYER:
+        raise HTTPException(status_code=403, detail="The computer controls its own cube.")
+    reason = game.cube_block_reason(request.player)
+    if reason:
+        raise HTTPException(status_code=400, detail=reason)
 
-    # Auto-respond when the opponent is the computer.
-    if game.mode == GameMode.VS_COMPUTER and BoardState.opponent(request.player) == COMPUTER_PLAYER:
-        computer_action = _choose_computer_cube_action(game)
-        if computer_action == "accept":
-            game.cube_value *= 2
-            game.cube_owner = COMPUTER_PLAYER
-            game.cube_offered_by = None
-        else:
-            points_won = game.cube_value
-            _set_score_for(game, request.player, _score_for(game, request.player) + points_won)
-            game.cube_offered_by = None
-            if _score_for(game, request.player) >= game.match_length:
-                game.winner = request.player
-            else:
-                _start_next_game_in_match(game, starting_player=request.player)
+    if game.mode == GameMode.VS_COMPUTER:
+        # Evaluate a private offer. Never leave a pending computer response on
+        # disk, and never apply a stale response if another client has played.
+        offer = replace(game, cube_offered_by=request.player, board_state=game.board_state.copy())
+        action = await run_in_threadpool(decide_cube, offer)
+        if game.turn_number != offer.turn_number or game.cube_block_reason(request.player):
+            raise HTTPException(status_code=409, detail="The turn changed during this double.")
+        game.cube_offered_by = request.player
+        _resolve_cube(game, action)
+    else:
+        game.cube_offered_by = request.player
 
     _save_game(game)
     response = _serialize_game_state(game)
@@ -1724,6 +1726,8 @@ async def respond_double(
     game_id: str, request: CubeActionRequest, player_id: str | None = None
 ) -> GameStateResponse:
     game = _get_game_or_404(game_id)
+    if game.mode == GameMode.VS_COMPUTER and request.player == COMPUTER_PLAYER:
+        raise HTTPException(status_code=403, detail="The computer controls its own cube.")
     if game.cube_offered_by is None:
         raise HTTPException(status_code=400, detail="No pending cube offer.")
     if request.action not in ("accept", "reject"):
@@ -1735,23 +1739,7 @@ async def respond_double(
     if request.player != responding_player:
         raise HTTPException(status_code=400, detail="Only opponent may respond to cube offer.")
 
-    if request.action == "accept":
-        game.cube_value *= 2
-        game.cube_owner = responding_player
-        game.cube_offered_by = None
-        _save_game(game)
-        response = _serialize_game_state(game)
-        await BROADCASTS.broadcast_game_state(game)
-        return response
-
-    # reject
-    points_won = game.cube_value
-    _set_score_for(game, offering_player, _score_for(game, offering_player) + points_won)
-    game.cube_offered_by = None
-    if _score_for(game, offering_player) >= game.match_length:
-        game.winner = offering_player
-    else:
-        _start_next_game_in_match(game, starting_player=offering_player)
+    _resolve_cube(game, request.action)
     _save_game(game)
     response = _serialize_game_state(game)
     await BROADCASTS.broadcast_game_state(game)

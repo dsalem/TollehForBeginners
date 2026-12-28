@@ -91,10 +91,7 @@ export const palette = {
   btnDefaultEdge: 0xe1b266,
   btnMenu:        0x74502d,
   btnUndoLeft:    0x85432c,
-  btnUndoRight:   0x8b432c,
   btnHint:        0x9e7433,
-  btnDouble:      0x24574a,
-  btnSubmit:      0x20584a,
 
   // Text inks
   textInk:        0x2c1a10,

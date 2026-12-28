@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.app import dice, main
+from backend.app.domain import BoardState, PlayerColor, Point
 from backend.app.engine import DummyEngine
 from backend.app.snapshots import SnapshotStore
 
@@ -66,18 +67,57 @@ def test_expired_ticket_never_silently_downgrades(ticket, monkeypatch):
     assert client.post("/games", json={"mode": "LOCAL", "dice": ticket}).status_code == 409
 
 
-def test_expert_plays_committed_doubles_once_across_polls_and_restart(ticket, restart, monkeypatch):
+@pytest.mark.parametrize(("length", "decision"), [(1, None), (5, "roll"), (5, "offer")])
+def test_expert_plays_committed_doubles_once_across_polls_and_restart(
+    ticket, restart, monkeypatch, length, decision
+):
     monkeypatch.setattr(main, "monotonic", lambda: now)
+    decisions = []
+
+    def decide(game):
+        assert decision is not None, "The computer cannot double in a one-point match"
+        assert game.current_dice_roll is None
+        decisions.append(len(game.turn_history))
+        return decision
+
+    monkeypatch.setattr(main, "decide_cube", decide)
     now = 0.0
-    request = {"mode": "VS_COMPUTER", "computer_difficulty": "EXPERT", "dice": ticket}
+    request = {"mode": "VS_COMPUTER", "computer_difficulty": "EXPERT", "dice": ticket, "match_length": length}
     path = "/games/" + client.post("/games", json=request).json()["game_id"]
     assert client.post(f"{path}/computer/step").json()["current_turn"] == "BLACK"
     now = 1.0
     assert client.post(f"{path}/computer/step").json()["current_turn"] == "WHITE"
     assert client.post(f"{path}/roll").json()["dice_roll"] == {"die_1": 5, "die_2": 3}
     assert client.post(f"{path}/roll").status_code == 400
-    play(path)
+    draws = []
+    draw = main._draw_pair
+
+    def track_draw(game, *, opening=False):
+        draws.append((len(game.turn_history), opening))
+        return draw(game, opening=opening)
+
+    monkeypatch.setattr(main, "_draw_pair", track_draw)
+    played = play(path)
     now = 2.0
+    if decision == "offer":
+        pending = client.post(f"{path}/computer/step").json()
+        assert pending["cube_offered_by"] == "BLACK"
+        assert pending["current_turn"] == "BLACK"
+        assert pending["current_dice_roll"] is None
+        assert pending["turn_history"] == played["turn_history"]
+        assert pending["dice_proof"] == played["dice_proof"]
+        assert SERVER not in json.dumps(pending)
+        restart()
+        assert client.get(path).json() == pending
+        assert client.post(f"{path}/roll").status_code == 400
+        assert client.get(f"{path}/legal-moves").json()["moves"] == []
+        assert client.post(f"{path}/computer/step").json() == pending
+        assert draws == []
+        taken = client.post(f"{path}/cube/respond", json={"player": "WHITE", "action": "accept"}).json()
+        assert taken["cube_value"] == 2
+        assert taken["cube_owner"] == "WHITE"
+        assert taken["cube_offered_by"] is None
+        assert taken["current_turn"] == "BLACK"
     pair = {"die_1": 5, "die_2": 5}
     assert client.post(f"{path}/computer/step").json()["current_dice_roll"] == pair
     assert client.get(path).json()["current_dice_roll"] == pair
@@ -90,6 +130,8 @@ def test_expert_plays_committed_doubles_once_across_polls_and_restart(ticket, re
     assert [t["dice_roll"] for t in after["move_history"]] == [
         {"die_1": 4, "die_2": 3}, {"die_1": 5, "die_2": 3}, pair,
     ]
+    assert decisions == ([2] if decision else [])
+    assert draws == [(2, False)]
     assert SERVER not in json.dumps(after)
 
 
@@ -111,8 +153,8 @@ def test_new_game_uses_next_index_and_rerolls_an_opening_tie(ticket, restart):
     assert client.get(path).json() == dropped
 
 
-def test_online_seed_order_and_websocket_reveal_only_after_match_drop(ticket, restart):
-    host = client.post("/lobbies", json={"dice": ticket}).json()
+def test_online_seed_order_and_websocket_reveal_after_match_not_drop(ticket, restart):
+    host = client.post("/lobbies", json={"dice": ticket, "match_length": 3}).json()
     lobby = "/lobbies/" + host["lobby_code"]
     restart()
     status = client.get(lobby)
@@ -132,12 +174,28 @@ def test_online_seed_order_and_websocket_reveal_only_after_match_drop(ticket, re
         assert SERVER not in json.dumps(socket.receive_json())
         client.post(f"{path}/cube/offer", params=white, json={"player": "WHITE"}).raise_for_status()
         assert SERVER not in json.dumps(socket.receive_json())
-        result = client.post(f"{path}/cube/respond", params=black, json={"player": "BLACK", "action": "reject"}).json()
+        drop = client.post(f"{path}/cube/respond", params=black, json={"player": "BLACK", "action": "reject"}).json()
+        proof["openings"] = [0, 1]
+        assert drop["score"] == {"WHITE": 1, "BLACK": 0}
+        assert drop["dice_proof"] == proof and SERVER not in json.dumps(drop)
+        assert socket.receive_json()["game"] == drop
+
+        # The next committed pair is White's 2-1. Finish with a gammon.
+        assert drop["current_turn"] == "WHITE"
+        assert drop["current_dice_roll"] == {"die_1": 2, "die_2": 1}
+        board = BoardState.empty()
+        board.points[0], board.points[18] = Point(PlayerColor.WHITE, 1), Point(PlayerColor.BLACK, 15)
+        board.borne_off_counts[PlayerColor.WHITE] = 14
+        main.IN_MEMORY_GAMES[guest["game_id"]].board_state = board
+        result = client.post(f"{path}/move", params=white, json={
+            "player": "WHITE", "dice_roll": drop["current_dice_roll"],
+            "moves": [{"from_point": 1, "to_borne_off": True}],
+        }).json()
         assert result["winner"] == "WHITE"
         assert result["dice_proof"] == {**proof, "server_seed": SERVER}
         assert socket.receive_json()["game"] == result
     restart()
-    assert client.get(path).json() == result
+    assert client.get(path).json() == {**result, "post_move_analysis": None}
 
 
 def test_pre_verification_snapshot_remains_playable_without_a_proof(restart):

@@ -184,8 +184,7 @@ button[aria-pressed="true"]:hover,
 .turn,
 .level,
 .last,
-.hint,
-.cube {
+.hint {
   display: grid;
   gap: 10px;
 }
@@ -397,6 +396,7 @@ legend span {
   min-width: 0;
   border-radius: 14px;
 }
+.cube-dialog .eyebrow,
 .turn .eyebrow {
   color: #835324;
   display: block;
@@ -418,6 +418,15 @@ legend span {
 }
 .turn .row button {
   flex: 1;
+}
+.turn .draft-actions button {
+  min-height: 46px;
+}
+.turn .draft-actions .panel-undo {
+  flex: 0 0 38%;
+  margin-left: auto;
+  color: #803818;
+  border-color: #ba886a;
 }
 .last {
   border-top: 1px solid var(--line);
@@ -478,18 +487,174 @@ legend span {
   margin-left: auto;
   color: inherit;
 }
-.cube {
-  padding: 16px;
+/* The face on the rail shows the live stake. The offer shows the proposed one. */
+.cube-face {
+  display: inline-grid;
+  place-items: center;
+  width: 1.55em;
+  height: 1.55em;
+  border-radius: 23%;
+  flex: none;
+  color: #152e46;
+  background: linear-gradient(145deg, #fffef6 15%, #fff1c8 65%, #e5bf7e);
+  box-shadow:
+    inset 0.04em 0.06em 0.05em white,
+    inset -0.05em -0.05em 0.07em #a0713680,
+    0 0.13em 0 #bd8b4d, 0 0.16em 0.02em #68451b, 0 0.23em 0.23em #27180466;
+  text-shadow: 0 0.04em 0 #fff8df;
+  font: 800 1em/1 Georgia, serif;
+  font-variant-numeric: lining-nums;
+}
+.cube-rail {
   position: absolute;
-  z-index: 25;
+  left: 5.8%;
+  top: 65%;
+  transform: translate(-50%, -50%);
+  display: grid;
+  justify-items: center;
+  gap: 0.85cqw;
+  font-size: 3.35cqw;
+  color: #fff2cd;
+}
+.cube-rail > :last-child {
+  font-size: 1.13cqw;
+  font-weight: 650;
+  text-shadow: 0 1px 2px #211308;
+}
+.cube-locked .cube-face {
+  filter: grayscale(1);
+  opacity: 0.65;
+}
+button.cube-offer,
+button.cube-offer:enabled:hover,
+.cube-reopen,
+button.cube-reopen:enabled:hover,
+.cube-notice {
+  position: absolute;
   left: 50%;
   top: 50%;
   transform: translate(-50%, -50%);
-  width: min(340px, 95%);
+  font-size: clamp(12px, 2cqw, 21px);
+  font-weight: 650;
+  padding: 0.58em 1em;
+  line-height: 1.15;
+  border: 1px solid #dcb363;
+  background: linear-gradient(165deg, #2f5271, #122f45);
+  color: #fff7e6;
+  box-shadow: 0 2px 0 #432b15, 0 5px 9px #2b190c4a;
+  border-radius: 100px;
+  text-align: center;
 }
-.cube .row button {
-  flex: 1;
-  padding: 6px;
+button.cube-offer,
+button.cube-offer:enabled:hover {
+  left: 30%;
+  display: flex;
+  align-items: center;
+  gap: 0.6em;
+  min-height: clamp(40px, 6cqw, 64px);
+  white-space: nowrap;
+  padding-left: 0.72em;
+  font-size: clamp(10px, 2cqw, 20px);
+}
+.cube-offer .cube-face {
+  font-size: 1.16em;
+  transform: translateY(-0.08em) rotate(-7deg);
+}
+button.cube-offer:enabled:hover,
+button.cube-reopen:enabled:hover {
+  filter: brightness(1.15);
+}
+.cube-notice {
+  top: 11%;
+  pointer-events: none;
+  white-space: nowrap;
+}
+.cube-dialog {
+  width: min(390px, calc(100vw - 24px));
+  max-height: calc(100dvh - 16px);
+  padding: 20px;
+  border-top: 5px solid #c99a47;
+  text-align: center;
+}
+.cube-dialog::backdrop {
+  background: #100d0861;
+}
+.cube-dialog .eyebrow {
+  letter-spacing: 0.09em;
+}
+.cube-stakes {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45em;
+  font-size: 34px;
+  margin-bottom: 20px;
+}
+.cube-stakes .cube-face:first-child {
+  font-size: 0.74em;
+}
+.cube-stakes .cube-face:last-child {
+  color: #ffecb7;
+  text-shadow: 0 1px 1px #051323;
+  background: linear-gradient(145deg, #3a6688, #152e46 80%);
+  box-shadow: inset 0.04em 0.06em 0.04em #ffffff70, 0 0.13em 0 #091c2c, 0 0.22em 0.22em #27180455;
+}
+.cube-stakes svg {
+  width: 0.9em;
+  fill: none;
+  stroke: #b48540;
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.cube-dialog h2 {
+  font-size: 24px;
+  margin: 6px 0;
+}
+.cube-options {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  margin-top: 18px;
+}
+.cube-options button {
+  min-height: 48px;
+  padding-inline: 5px;
+  font-size: 14px;
+}
+.cube-options .cube-take,
+.cube-options .cube-take:enabled:hover {
+  background: var(--green);
+  color: #fffdf6;
+}
+.cube-options .cube-pass,
+.cube-options .cube-pass:enabled:hover {
+  color: #823121;
+  border-color: #cd957c;
+  background: #fff6ed;
+}
+.cube-dialog .cube-inspect {
+  padding-bottom: 0;
+  background: transparent;
+  border: none;
+  color: var(--green);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+@media (max-height: 420px) {
+  .cube-dialog {
+    padding: 12px 16px;
+  }
+  .cube-stakes {
+    font-size: 23px;
+    margin-bottom: 10px;
+  }
+  .cube-dialog p {
+    font-size: 14px;
+  }
+  .cube-options {
+    margin-top: 10px;
+  }
 }
 .pixi-board-shell {
   position: relative;
@@ -1761,6 +1926,56 @@ legend span {
 
 .pixi-board-shell {
   container-type: inline-size;
+}
+/* Keep the original right-hand Undo target fixed. The empty Done slot
+   lets taps through to the board while the player is still moving. */
+.board-turn-actions {
+  position: absolute;
+  top: 50%;
+  right: 13.25%;
+  transform: translateY(-50%);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2.5cqw;
+  width: clamp(29%, 152px, 34%);
+  pointer-events: none;
+}
+.board-turn-actions button,
+.board-turn-actions button:enabled:hover {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25em;
+  min-height: clamp(33px, 6.5cqw, 76px);
+  padding: 0;
+  background: linear-gradient(165deg, #277560, #164b40);
+  border: clamp(1px, 0.22cqw, 3px) solid #e6b866;
+  border-radius: 999px;
+  color: #fff8df;
+  font-size: clamp(10px, 2.1cqw, 26px);
+  font-weight: 750;
+  line-height: 1;
+  text-transform: uppercase;
+  box-shadow: inset 0 1px 1px #ffffff45, 0 2px 0 #503319, 0 4px 8px #2b190c47;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.board-turn-actions .board-undo,
+.board-turn-actions .board-undo:enabled:hover {
+  grid-column: 2;
+  background: linear-gradient(165deg, #a6502f, #75301c);
+}
+.board-turn-actions svg {
+  width: 1.12em;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.board-turn-actions button:active {
+  filter: brightness(1.2);
 }
 button.roll-button,
 button.roll-button:enabled:hover {
