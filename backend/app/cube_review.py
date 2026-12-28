@@ -19,6 +19,7 @@ _workers = BoundedSemaphore(2)
 class ReviewedDecision:
     game_number: int
     turn_index: int
+    has_checker_turn: bool
     board_before: BoardState
     score: dict[PlayerColor, int]
     cube_value: int
@@ -43,7 +44,7 @@ class CubeReview:
     partial: bool
 
 
-def review_position(entry: CubeDecision, length: int) -> list[ReviewedDecision]:
+def review_position(entry: CubeDecision, length: int, *, resigned: bool = False) -> list[ReviewedDecision]:
     # Deliberately reconstruct only what the players knew. The final score,
     # actual reply, future rolls and subsequent checker moves are unavailable.
     position = GameState(
@@ -71,6 +72,7 @@ def review_position(entry: CubeDecision, length: int) -> list[ReviewedDecision]:
                 verdict = "correct" if played > alternative else "error"
         return ReviewedDecision(
             game_number=entry.game_number, turn_index=entry.turn_index,
+            has_checker_turn=entry.response != "pass" and not resigned,
             board_before=entry.board_before,
             score={PlayerColor.WHITE: entry.score_white, PlayerColor.BLACK: entry.score_black},
             cube_value=entry.cube_value, cube_owner=entry.cube_owner,
@@ -100,10 +102,14 @@ def review_page(game: GameState, offset: int) -> CubeReview:
     # Bound each request so even long matches can load progressively.
     entries = game.cube_history
     end = min(offset + PAGE_SIZE, len(entries))
+    # A resignation consumes no checker turn. The next game can reuse its index.
+    resigned = {(r.game_number, r.turn_index) for r in game.resignations}
     with _workers:
         decisions = [
             row for entry in entries[offset:end]
-            for row in review_position(entry, game.match_length)
+            for row in review_position(
+                entry, game.match_length, resigned=(entry.game_number, entry.turn_index) in resigned,
+            )
         ]
     return CubeReview(decisions, end if end < len(entries) else None, len(entries),
                       partial=not game.cube_history_complete)

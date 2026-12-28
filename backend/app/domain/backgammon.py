@@ -529,6 +529,16 @@ class CubeDecision:
     response: Literal["take", "pass"] | None  # None means the player rolled instead.
 
 
+@dataclass(frozen=True)
+class Resignation:
+    player: PlayerColor
+    multiplier: Literal[1, 2]
+    points: int
+    turn_index: int
+    game_number: int
+    dice_roll: DiceRoll | None
+
+
 @dataclass
 class GameState:
     game_id: str
@@ -557,6 +567,14 @@ class GameState:
     crawford_used: bool = False
     cube_history: list[CubeDecision] = field(default_factory=list)
     cube_history_complete: bool = True
+    resignation_offer: Resignation | None = None
+    resignations: list[Resignation] = field(default_factory=list)
+
+    def roll_index(self, turn_index: int, game_number: int) -> int:
+        # A resignation can consume a roll without creating a checker turn.
+        return turn_index + sum(
+            r.dice_roll is not None and r.game_number < game_number for r in self.resignations
+        )
 
     def __post_init__(self) -> None:
         if self.turn_number < 1:
@@ -593,6 +611,8 @@ class GameState:
             return "Only current player may offer double."
         if self.cube_offered_by is not None:
             return "A cube offer is already pending."
+        if self.resignation_offer is not None:
+            return "Resolve the resignation offer first."
         if self.match_length == 1:
             return "Doubling is disabled in a one-point match."
         if self.is_crawford:

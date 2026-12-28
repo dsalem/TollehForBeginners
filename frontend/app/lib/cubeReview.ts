@@ -4,6 +4,7 @@ export type CubeAction = "roll" | "double" | "take" | "pass";
 export type CubeDecision = {
   game_number: number;
   turn_index: number;
+  has_checker_turn?: boolean;
   board_before: BoardState;
   score: Record<PlayerColor, number>;
   cube_value: number;
@@ -47,9 +48,13 @@ export function cubeAction(action: CubeAction, value: number): string {
   return `Pass for ${value}`;
 }
 
+export function cubeHasCheckerTurn(d: CubeDecision) {
+  // Older servers only allowed a pass to end the game before checker play.
+  return d.has_checker_turn ?? d.response !== "pass";
+}
+
 export function cubeLabel(d: CubeDecision, name: string) {
-  // A pass has no checker turn. Its turn_index belongs to the next game.
-  const where = d.response === "pass" ? `G${d.game_number}` : `T${d.turn_index + 1}`;
+  const where = cubeHasCheckerTurn(d) ? `T${d.turn_index + 1}` : `G${d.game_number}`;
   const play = d.action === "roll" && d.verdict === "error"
     ? `Missed ×${d.cube_value * 2}`
     : { roll: "Roll", double: `Offer ×${d.cube_value * 2}`, take: "Take", pass: "Pass" }[d.action];

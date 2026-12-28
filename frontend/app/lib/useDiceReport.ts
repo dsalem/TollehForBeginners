@@ -1,23 +1,19 @@
 import { useEffect, useMemo, useState } from "react";
-import type { DiceRoll, PlayerColor } from "./boardAdapter";
+import type { PlayerColor } from "./boardAdapter";
+import { diceHistory, type DiceHistoryGame, type DiceTurn } from "./diceHistory";
 import { verifyDice, type DiceProof, type ObservedRoll } from "./verifyDice";
 import type { diceRecord } from "./diceRecord";
 
-type Turn = { player: PlayerColor; dice_roll: DiceRoll };
-type Game = {
+type Game = DiceHistoryGame & {
   game_id: string;
-  current_dice_roll: DiceRoll | null;
-  current_turn: PlayerColor;
   dice_proof?: DiceProof | null;
-  opening_turns?: number[];
   winner: PlayerColor | null;
-  move_history: (Turn & { move_played: Turn & { moves: unknown[] } })[];
-  turn_history: Turn[];
+  turn_history: DiceTurn[];
 };
 
 export type DiceStatus = "pending" | "verified" | "unavailable" | "failed" | "checking";
 
-function matches(a: Turn | undefined, b: Turn) {
+function matches(a: DiceTurn | undefined, b: DiceTurn) {
   return (
     a?.player === b.player &&
     a.dice_roll.die_1 === b.dice_roll.die_1 &&
@@ -42,30 +38,13 @@ export function useDiceReport(game: Game | null, record: ReturnType<typeof diceR
     commitment?: string;
     onDownload?: () => void;
   }>();
-  const { rolls, passes } = useMemo(() => {
-    const rolls: ObservedRoll[] = [];
-    const passes = new Set<number>();
-    if (game) {
-      const openings = new Set(game.opening_turns ?? [0]);
-      game.move_history.forEach(({ player, dice_roll, move_played }, i) => {
-        rolls.push({ player, dice_roll, opening: openings.has(i) });
-        if (!move_played.moves.length) passes.add(i);
-      });
-      if (game.current_dice_roll) {
-        rolls.push({
-          player: game.current_turn,
-          dice_roll: game.current_dice_roll,
-          opening: openings.has(rolls.length),
-        });
-      }
-    }
-    return { rolls, passes };
-  }, [game]);
+  const { rolls, rollTurns, allMapped } = useMemo(() => diceHistory(game), [game]);
 
   useEffect(() => {
     if (!game) return;
     const proof = game.dice_proof ?? null;
     const consistent =
+      allMapped &&
       game.move_history.length === game.turn_history.length &&
       game.move_history.every(
         (t, i) => matches(t.move_played, t) && matches(game.turn_history[i], t),
@@ -98,12 +77,12 @@ export function useDiceReport(game: Game | null, record: ReturnType<typeof diceR
     return () => {
       cancelled = true;
     };
-  }, [game, record, rolls]);
+  }, [game, record, rolls, allMapped]);
 
   const result = check?.game === game ? check : undefined;
   return {
     rolls,
-    passes,
+    rollTurns,
     status: result?.status ?? "checking",
     commitment: result?.commitment,
     clientSeed:

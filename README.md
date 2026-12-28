@@ -2,6 +2,8 @@
 
 Play against the computer, share a board locally, or create an online lobby and give a friend the six-character code. Choose **How to play** for the rules. Tap a highlighted checker to use the active die, drag it to a highlighted destination, or choose a move from the list. Tap the dice to swap their order before moving. **Undo** takes back one checker move at a time. After your last move, **Done** appears to the left of **Undo**. Choose **Done** on the board or **Finish turn** in the panel to commit your turn.
 
+The pip counters by the trays show each side’s remaining distance, including 25 pips per checker on the bar. They follow the position as you move, undo or review a turn, including in full screen.
+
 In computer games, **Get hint** suggests a continuation from your current draft. **Try** adds one checker move for you to review. Forced moves and passes play automatically. Open **Match review** to revisit mistakes and replay alternatives.
 
 Tap your next legal move while a checker is moving to speed up the rest of the sequence. During review, blue dots show where your checkers started and landed. Yellow dots and numbered arrows show the recommended play. In full screen or on a phone in landscape, choose **Details** to see the analysis or **Skip review** to keep playing.
@@ -11,6 +13,14 @@ In a one-point match, hints and reviews use your chance of winning. A gammon or 
 After the match, choose **Review mistakes** to see the board and dice just before each mistake. Use the arrows to step between mistakes, or pick a move under **All turns**. Replay the move and compare it with the recommended play. **Results** returns to the final score. If you made no mistakes, choose **Review game** to browse all turns.
 
 Computer and online opponent turns play one move at a time. Use **Skip animation** to jump ahead or **Replay last turn** before rolling to see it again. Press Space to roll when the board is ready and no control has keyboard focus. Turn off **Pause to review mistakes** in a computer match for uninterrupted play. Feedback remains in **Match review**.
+
+## Resigning a game
+
+On your turn, choose **Menu → Resign game** or use **Resign game** in the turn panel. A single gives your opponent the current cube value. A double (gammon) gives twice that value. Only a single is offered once you’ve borne off a checker or a single would decide the match.
+
+Check the points before confirming. Your opponent can accept or decline. The computer accepts a match win and can decline if playing on looks worth more. A decline preserves the turn and dice. Acceptance discards uncommitted moves and starts the next game unless the match is over.
+
+If you resign after rolling, the exposed roll stays in the dice report and advances the verification index. It has no checker turn, performance rating or luck score.
 
 ## Doubling cube
 

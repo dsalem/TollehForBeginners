@@ -16,6 +16,15 @@ export type BoardState = {
   borne_off_counts: Record<PlayerColor, number>;
 };
 
+// Distances use the game's point numbers, independent of which side is on screen.
+export function computePipCount(board: BoardState, player: PlayerColor): number {
+  return board.points.reduce((total, point, index) => {
+    if (point.owner !== player) return total;
+    const distance = player === "WHITE" ? index + 1 : 24 - index;
+    return total + distance * point.checker_count;
+  }, board.bar_counts[player] * 25);
+}
+
 export type SingleCheckerMovePayload = {
   from_point: number | null;
   to_point: number | null;

@@ -9,6 +9,7 @@ type PlayerColor = "WHITE" | "BLACK";
 
 type Props = {
   winner: PlayerColor;
+  resignation?: string;
   localPlayerColor: PlayerColor | null;
   scoreWhite: number;
   scoreBlack: number;
@@ -30,6 +31,7 @@ type Props = {
 
 export default function GameOverBanner({
   winner,
+  resignation,
   localPlayerColor,
   scoreWhite,
   scoreBlack,
@@ -95,7 +97,10 @@ export default function GameOverBanner({
   return (
     <div className="game-over-banner" role="status" aria-live="polite">
       <div className={`game-over-card ${headlineClass}`}>
-        <div className="game-over-headline">{headline}</div>
+        <div className="game-over-headline">
+          {headline}
+          {resignation && <div className="game-over-resignation">{resignation}</div>}
+        </div>
         <div className="game-over-stats">
           <div className="game-over-stat">
             <span className="game-over-stat-lbl">Match</span>

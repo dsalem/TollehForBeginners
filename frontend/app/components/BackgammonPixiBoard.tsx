@@ -35,6 +35,7 @@ type BoardAction = "roll" | "done" | "pass" | "undo" | "hint" | "menu";
 
 type Props = {
   board: RendererBoardState | null;
+  pipCounts: Record<PlayerColor, number> | null;
   canSwapDice: boolean;
   canRoll: boolean;
   canSubmit: boolean;
@@ -442,6 +443,7 @@ function drawArrow(
 
 export default function BackgammonPixiBoard({
   board,
+  pipCounts,
   canSwapDice,
   canRoll,
   canSubmit,
@@ -861,15 +863,8 @@ export default function BackgammonPixiBoard({
     const trayDiscH = 8;
     const trayCx = sideX + trayWidth / 2;
     const drawBearOffStack = (player: PlayerColor, count: number, trayTop: number) => {
-      const labelY = trayTop + 4;
-      addText(
-        root,
-        `${player === "WHITE" ? "W" : "B"} ${count}`,
-        trayCx - 12,
-        labelY,
-        11,
-        palette.textOnTray,
-      );
+      // Keep the off count just above the tallest possible stack, below the pips.
+      addText(root, `${count} off`, trayCx, trayTop + 149, 17, palette.textOnTray).anchor.set(0.5);
       if (count <= 0) return;
       const isWhite = player === "WHITE";
       const fillColor = isWhite ? palette.whiteFaceMid : palette.blackFaceMid;
@@ -1118,6 +1113,22 @@ export default function BackgammonPixiBoard({
   return (
     <div ref={shellRef} className="pixi-board-shell">
       <div ref={hostRef} className="pixi-board-host" />
+      {pipCounts && (["BLACK", "WHITE"] as const).map((color) => {
+        const lower = (color === "WHITE") !== flipBoard;
+        const count = pipCounts[color];
+        return (
+          <div
+            key={color}
+            className={`tray-pips ${lower ? "lower" : "upper"}`}
+            data-player={color}
+            role="img"
+            aria-label={`${color === "WHITE" ? "White" : "Black"} · ${count} ${count === 1 ? "pip" : "pips"} remaining`}
+          >
+            <span>{count === 1 ? "Pip" : "Pips"}</span>
+            <b>{count}</b>
+          </div>
+        );
+      })}
       {cube}
       <button
         type="button"

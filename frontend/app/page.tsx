@@ -10,6 +10,7 @@ const BackgammonPixiBoard = dynamic(() => import("./components/BackgammonPixiBoa
 import StartGameOverlay from "./components/StartGameOverlay";
 import MistakeCard from "./components/MistakeCard";
 import GameOverBanner from "./components/GameOverBanner";
+import GameMenu, { type Resignation } from "./components/GameMenu";
 import TurnActionButton from "./components/TurnActionButton";
 import DoublingCube, { CubeRail } from "./components/DoublingCube";
 import { CubeReviewButton, CubeReviewPanel, useCubeReview } from "./components/CubeReview";
@@ -26,6 +27,7 @@ import MistakeHistory, { type MistakeHistoryEntry } from "./components/MistakeHi
 import ReviewTurnPicker, { type ReviewScope } from "./components/ReviewTurnPicker";
 import {
   adaptBoardForRenderer,
+  computePipCount,
   type BoardState,
   type DiceRoll,
   type PlayerColor,
@@ -128,6 +130,8 @@ type GameStateResponse = {
   cube_value: number;
   cube_owner: PlayerColor | null;
   cube_offered_by: PlayerColor | null;
+  resignation_offer?: Resignation | null;
+  resignations?: Resignation[];
   is_crawford: boolean;
   cube_block_reason: string | null;
   turn_history: TurnMoveResponse[];
@@ -362,20 +366,6 @@ function computeAutoMoveFromSource(
   };
 }
 
-function computePipCount(board: BoardState, player: PlayerColor): number {
-  const fromPoints = board.points.reduce((total, point, index) => {
-    if (point.owner !== player || point.checker_count <= 0) {
-      return total;
-    }
-    const pointNumber = index + 1;
-    const distance = player === "WHITE" ? pointNumber : 25 - pointNumber;
-    return total + distance * point.checker_count;
-  }, 0);
-
-  const fromBar = board.bar_counts[player] * 25;
-  return fromPoints + fromBar;
-}
-
 function extractErrorMessage(detail: unknown): string {
   if (typeof detail === "string") {
     return detail;
@@ -513,15 +503,17 @@ export default function Home() {
   const dice = useDiceReport(game, ledger);
   const [reportOpen, setReportOpen] = useState(false);
   const [confirmingDouble, setConfirmingDouble] = useState(false);
+  const [gameMenu, setGameMenu] = useState<"menu" | "resign" | null>(null);
   const [luck, setLuck] = useState<LuckSummary | "failed" | null>(null);
   const [luckRetry, setLuckRetry] = useState(0);
   const completedId = game?.winner ? game.game_id : null;
+  const luckId = game?.move_history.length ? completedId : null;
   const cubeReview = useCubeReview(game && game.match_length > 1 ? completedId : null, apiRequest);
   useEffect(() => {
     setLuck(null);
-    if (!completedId) return;
+    if (!luckId) return;
     let cancelled = false;
-    void apiRequest<LuckSummary>(`/games/${completedId}/match-luck`)
+    void apiRequest<LuckSummary>(`/games/${luckId}/match-luck`)
       .then((summary) => {
         if (!cancelled) setLuck(summary);
       })
@@ -529,7 +521,7 @@ export default function Home() {
         if (!cancelled) setLuck("failed");
       });
     return () => { cancelled = true; };
-  }, [completedId, luckRetry]);
+  }, [luckId, luckRetry]);
   // New games already carry these grades. Older saves can be missing some
   // or all of them. Recover only the missing turns without blocking results.
   const missingGradesId =
@@ -718,7 +710,7 @@ export default function Home() {
     // Count the moving checker at its source until it actually lands.
     const visible = flight?.reverse ? flight.after : (flight?.before ?? restingBoard);
     if (!visible) return null;
-    return { white: computePipCount(visible, "WHITE"), black: computePipCount(visible, "BLACK") };
+    return { WHITE: computePipCount(visible, "WHITE"), BLACK: computePipCount(visible, "BLACK") };
   }, [restingBoard, flight]);
 
   const currentDice = watching ? entry!.dice_roll : (game?.current_dice_roll ?? null);
@@ -769,7 +761,7 @@ export default function Home() {
     watching ||
     isComputerTurnActive ||
     !isOnlineMyTurn ||
-    Boolean(game?.winner || game?.cube_offered_by);
+    Boolean(game?.winner || game?.cube_offered_by || game?.resignation_offer);
   const rollKey =
     game && currentDice && !isTurnLocked
       ? [
@@ -1293,6 +1285,29 @@ export default function Home() {
   };
 
   const participant = isOnlineGame ? `?player_id=${encodeURIComponent(onlinePlayerId ?? "")}` : "";
+  const handleResignation = async (multiplier: 1 | 2, accept?: boolean) => {
+    if (!game || isBusy) return;
+    const responding = accept !== undefined;
+    setIsBusy(true);
+    try {
+      const updated = await apiRequest<GameStateResponse>(
+        `/games/${game.game_id}/resign/${responding ? "respond" : "offer"}${participant}`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            player: responding ? opponent(game.current_turn) : game.current_turn,
+            multiplier, accept,
+            game_number: game.opening_turns?.length ?? 1,
+            turn_index: game.turn_history.length,
+          }),
+        },
+      );
+      setGameMenu(null);
+      setGame(updated);
+    } finally {
+      setIsBusy(false);
+    }
+  };
   const handleOfferDouble = async () => {
     if (!game || !canOfferDouble) {
       return;
@@ -1624,7 +1639,7 @@ export default function Home() {
       window.clearTimeout(autoActionRef.current);
       autoActionRef.current = null;
     }
-    if (!game || flight || isBusy || isTurnLocked || awaitingReviewAck) return;
+    if (!game || flight || isBusy || isTurnLocked || awaitingReviewAck || gameMenu) return;
     if (!game.current_dice_roll || !legalReady || error || hasBetterPostMove) return;
     if (pendingMoves.length > 0) return;
     if (game.winner) return;
@@ -1678,6 +1693,7 @@ export default function Home() {
     hasBetterPostMove,
     uniqueLegalOutcomes,
     game,
+    gameMenu,
     isBusy,
     isTurnLocked,
     awaitingReviewAck,
@@ -1688,7 +1704,7 @@ export default function Home() {
   // submit it. Gated on `wasAutoPlayedRef` so a draft the user built
   // themselves never auto-submits — they tap DONE manually.
   useEffect(() => {
-    if (flight || isBusy || isTurnLocked || awaitingReviewAck || error) return;
+    if (flight || isBusy || isTurnLocked || awaitingReviewAck || error || gameMenu) return;
     if (pendingMoves.length === 0) return;
     if (!isDraftComplete) return;
     if (!wasAutoPlayedRef.current) return;
@@ -1699,6 +1715,7 @@ export default function Home() {
     pendingMoves,
     isDraftComplete,
     uniqueLegalOutcomes.count,
+    gameMenu,
     isBusy,
     isTurnLocked,
     awaitingReviewAck,
@@ -1949,9 +1966,18 @@ export default function Home() {
   useEffect(() => {
     resetMoveBuilder();
     setDiceOrder(null);
+    setGameMenu(null);
     setError(null);
     setLegalMoveHints([]);
   }, [game?.game_id, game?.turn_number, game?.current_turn, game?.score.WHITE, game?.score.BLACK]);
+
+  useEffect(() => {
+    if (!game?.resignations?.length) return;
+    setAnalysis(null);
+    setAnalysisError(null);
+    setPostMoveFeedback(null);
+    setAwaitingReviewAck(false);
+  }, [game?.resignations?.length]);
 
   const handleUndoDraftMove = () => {
     if (!canUndo) return;
@@ -2103,6 +2129,7 @@ export default function Home() {
     return color === "WHITE" ? "White" : "Black";
   };
   const reviewPlayer = game?.mode === "VS_COMPUTER" ? "WHITE" : isOnlineGame ? onlinePlayerColor : null;
+  const lastResignation = game?.resignations?.at(-1);
   const cubeReviewButton = game?.winner && game.match_length > 1 ? (
     <CubeReviewButton review={cubeReview} player={reviewPlayer} open={reviewCube} />
   ) : null;
@@ -2156,6 +2183,10 @@ export default function Home() {
           toward 1, Black from 1 toward 24.
         </p>
         <p>
+          <b>Count pips.</b> The numbers in the right-hand trays show how far each side has left
+          to move. Lower means closer to home. A checker on the bar counts as 25 pips.
+        </p>
+        <p>
           <b>Use the dice.</b> The higher opening roll starts and uses both dice. Tap a highlighted
           checker for the active die, drag it to a lit point, or choose a move from the list. Tap
           the dice to swap them before moving. Doubles give four moves.
@@ -2176,6 +2207,11 @@ export default function Home() {
         <p>
           <b>Crawford game.</b> The first time a player is one point from winning the match,
           the cube is locked for one game. You can’t double if a single win already wins you the match.
+        </p>
+        <p>
+          <b>Resign a game.</b> On your turn, open Menu and choose Resign game. A single gives
+          your opponent the cube value. A double (gammon) gives twice that if you haven’t borne
+          off a checker and a single wouldn’t end the match. If your opponent declines, play continues.
         </p>
         <p>
           <b>Review the cube.</b> After a match, choose Cube decisions to see missed doubles,
@@ -2218,7 +2254,7 @@ export default function Home() {
               <div key={color} className={activePlayer === color ? "on-turn" : ""}>
                 <i className={color} />
                 {playerName(color)} {!reviewedEntry && <b>{(cubeDecision ?? game).score[color]}</b>}
-                <small>{color === "WHITE" ? pipCounts?.white : pipCounts?.black} pips</small>
+                <small>{pipCounts?.[color]} {pipCounts?.[color] === 1 ? "pip" : "pips"}</small>
               </div>
             ))}
             <span>
@@ -2248,10 +2284,25 @@ export default function Home() {
           </div>
           <div className="table">
             <div className="board-shell">
+              {!game.winner && (
+                <GameMenu
+                  key={game.game_id}
+                  game={game}
+                  screen={gameMenu}
+                  canResign={canAct}
+                  waiting={!!game.resignation_offer && isOnlineGame && isOnlineMyTurn}
+                  draft={pendingMoves.length > 0}
+                  busy={isBusy}
+                  name={playerName}
+                  onScreen={setGameMenu}
+                  onLeave={leave}
+                  onDecision={handleResignation}
+                />
+              )}
               {reportOpen && (
                 <DiceReport
                   {...dice}
-                  rolls={shouldHideNextRollDuringReview ? dice.rolls.slice(0, game.move_history.length) : dice.rolls}
+                  rolls={shouldHideNextRollDuringReview && game.current_dice_roll ? dice.rolls.slice(0, -1) : dice.rolls}
                   live={!!game.current_dice_roll && !shouldHideNextRollDuringReview}
                   names={{WHITE: playerName("WHITE"), BLACK: playerName("BLACK")}}
                   renderLuck={renderLuck}
@@ -2262,6 +2313,7 @@ export default function Home() {
               <BackgammonPixiBoard
                 onDiceReport={() => setReportOpen(true)}
                 board={rendererBoard}
+                pipCounts={pipCounts}
                 canSwapDice={canAct && canSwapDiceOrder}
                 canRoll={canRoll}
                 canSubmit={canSubmit}
@@ -2297,14 +2349,14 @@ export default function Home() {
                 rolling={rolling}
                 rollId={
                   game.current_dice_roll && !historyFlight
-                    ? `${game.game_id}/${game.move_history.length}`
+                    ? `${game.game_id}/${dice.rolls.length}`
                     : null
                 }
                 flipBoard={isOnlineGame && onlinePlayerColor === "BLACK"}
                 isOpeningRoll={Boolean(
                   game &&
                   game.current_dice_roll &&
-                  (game.opening_turns ?? [0]).includes(game.move_history.length) &&
+                  dice.rolls.at(-1)?.opening &&
                   pendingMoves.length === 0 &&
                   game.current_dice_roll.die_1 !== game.current_dice_roll.die_2,
                 )}
@@ -2354,7 +2406,8 @@ export default function Home() {
                   }
                   if (action === "menu") {
                     if (reviewedEntry || cubeDecision) closeReview();
-                    else leave();
+                    else if (game.winner || game.resignation_offer) leave();
+                    else if (!isBusy) setGameMenu("menu");
                   }
                   if (action === "hint" && canHint)
                     analysis ? setAnalysis(null) : void handleAnalyzePosition();
@@ -2413,6 +2466,9 @@ export default function Home() {
                     return (
                       <GameOverBanner
                         winner={game.winner}
+                        resignation={lastResignation && lastResignation.game_number === game.opening_turns?.length
+                          ? `${playerName(lastResignation.player)} resigned a ${lastResignation.multiplier === 1 ? "single" : "gammon"} · ${playerName(game.winner)} +${lastResignation.points}`
+                          : undefined}
                         localPlayerColor={
                           game.mode === "ONLINE_MULTIPLAYER"
                             ? onlinePlayerColor
@@ -2423,8 +2479,8 @@ export default function Home() {
                         scoreWhite={game.score?.WHITE ?? 0}
                         scoreBlack={game.score?.BLACK ?? 0}
                         matchLength={game.match_length ?? 1}
-                        pipWhite={pipCounts?.white ?? 0}
-                        pipBlack={pipCounts?.black ?? 0}
+                        pipWhite={pipCounts?.WHITE ?? 0}
+                        pipBlack={pipCounts?.BLACK ?? 0}
                         perfWhite={perf.white}
                         perfBlack={perf.black}
                         cubeReview={cubeReviewButton}
@@ -2434,9 +2490,10 @@ export default function Home() {
                           gradeStatus === "partial" ? "Older turns without a saved match score are excluded." :
                           <>Some computer turns are missing. <button onClick={() => setGradeRetry((n) => n + 1)}>Retry</button></>
                         )}
-                        luck={
+                        luck={game.move_history.length > 0 ? (
                           <MatchLuck
                             analysis={luck}
+                            hasResignations={!!game.resignations?.length}
                             history={game.move_history}
                             first={onlinePlayerColor ?? "WHITE"}
                             names={{WHITE: playerName("WHITE"), BLACK: playerName("BLACK")}}
@@ -2444,7 +2501,7 @@ export default function Home() {
                             onTurn={(index) => reviewTurn(index, "turns")}
                             onRetry={() => setLuckRetry((n) => n + 1)}
                           />
-                        }
+                        ) : <p>No checker turns to rate.</p>}
                         mistakeCount={reviewMistakes.length}
                         diceStatus={dice.status}
                         onDiceReport={() => setReportOpen(true)}
@@ -2474,8 +2531,10 @@ export default function Home() {
                       ? "Match over"
                       : hasBetterPostMove
                         ? "Move review"
-                        : game.cube_offered_by
-                          ? "Double offered"
+                        : game.resignation_offer
+                          ? "Resignation offered"
+                          : game.cube_offered_by
+                            ? "Double offered"
                           : isComputerTurnActive
                             ? "Computer’s turn"
                             : !isOnlineMyTurn
@@ -2514,6 +2573,7 @@ export default function Home() {
                 </button>
               ) : (
                 !game.winner &&
+                !game.resignation_offer &&
                 !game.cube_offered_by && (
                   <>
                     {displayedDice && (
@@ -2634,6 +2694,11 @@ export default function Home() {
                     )}
                   </>
                 )
+              )}
+              {!isTurnLocked && !hasBetterPostMove && (
+                <button className="resign-link" disabled={!canAct} onClick={() => setGameMenu("resign")}>
+                  Resign game
+                </button>
               )}
               {game.mode === "VS_COMPUTER" && (
                 <label className="pause-review">

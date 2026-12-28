@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cubeAction, cubeGroups, cubeLabel, cubeSummary, cubeTitle } from "../app/lib/cubeReview.ts";
+import { cubeAction, cubeGroups, cubeHasCheckerTurn, cubeLabel, cubeSummary, cubeTitle } from "../app/lib/cubeReview.ts";
 
 const row = (player, action, verdict = "correct", cube_value = 1) =>
   ({ player, action, verdict, cube_value });
@@ -37,6 +37,16 @@ test("each side of an offer has its own verdict and stake", () => {
   assert.equal(cubeAction("pass", 2), "Pass for 2");
   assert.equal(cubeLabel({ ...records[5], game_number: 2, turn_index: 10, response: "pass" }, "You"), "G2 · You · Pass");
   assert.equal(cubeLabel({ ...records[1], turn_index: 18 }, "Black"), "T19 · Black · Missed ×2");
+});
+
+test("cube choices followed by resignation use the game number and omit checker links", () => {
+  for (const action of ["double", "take", "roll"]) {
+    const d = { ...row("WHITE", action), game_number: 2, turn_index: 10,
+      response: action === "roll" ? null : "take", has_checker_turn: false };
+    assert.equal(cubeHasCheckerTurn(d), false);
+    assert.match(cubeLabel(d, "You"), /^G2 · /);
+    assert.match(cubeLabel({ ...d, has_checker_turn: true }, "You"), /^T11 · /);
+  }
 });
 
 test("routine rolls, tied choices and opponent-only histories can still be reviewed", () => {

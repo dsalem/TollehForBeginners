@@ -3,6 +3,7 @@ import { compareLuck, impact, signedPoints, type MatchLuck as Analysis } from ".
 import styles from "./MatchLuck.module.css";
 
 type Props = {
+  hasResignations: boolean;
   analysis: Analysis | "failed" | null;
   history: { player: PlayerColor }[];
   first: PlayerColor;
@@ -14,6 +15,7 @@ type Props = {
 
 export default function MatchLuck({
   analysis,
+  hasResignations,
   history,
   names,
   first,
@@ -95,7 +97,9 @@ export default function MatchLuck({
         ) : (
           "Both sides lost the same amount on moves."
         )}{" "}
-        {analysis.drops > 0 ? (
+        {hasResignations ? (
+          "Only completed checker turns count. Resignations and unplayed rolls are excluded."
+        ) : analysis.drops > 0 ? (
           "A pass ended a game. See Cube review for the doubling decisions."
         ) : factor === "unclear" ? (
           "These estimates alone don’t explain the result."

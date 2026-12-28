@@ -13,6 +13,7 @@ from secrets import SystemRandom
 from string import ascii_uppercase, digits
 from threading import RLock
 from time import monotonic
+from typing import Literal
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
@@ -30,6 +31,7 @@ from .domain import (
     GameState,
     MoveValidationError,
     PlayerColor,
+    Resignation,
     SingleCheckerMove,
     TurnMove,
 )
@@ -230,6 +232,17 @@ class CubeActionRequest(BaseModel):
     action: str | None = None
 
 
+class ResignRequest(BaseModel):
+    player: PlayerColor
+    multiplier: Literal[1, 2]
+    game_number: int = Field(ge=1)
+    turn_index: int = Field(ge=0)
+
+
+class ResignResponseRequest(ResignRequest):
+    accept: bool
+
+
 class CreateLobbyRequest(BaseModel):
     match_length: int = Field(default=1)
     dice: fair_dice.DiceRequest | None = None
@@ -304,6 +317,8 @@ class GameStateResponse(BaseModel):
     cube_value: int
     cube_owner: PlayerColor | None
     cube_offered_by: PlayerColor | None
+    resignation_offer: Resignation | None
+    resignations: list[Resignation]
     is_crawford: bool
     cube_block_reason: str | None
     turn_history: list[TurnMoveResponse]
@@ -602,6 +617,9 @@ def _compute_post_game_review(game: GameState) -> PostGameReviewResponse | None:
 def _serialize_game_state(
     game: GameState, post_move_analysis: PostMoveAnalysisResponse | None = None
 ) -> GameStateResponse:
+    openings = [
+        game.roll_index(turn, number) for number, turn in enumerate(game.opening_turns, 1)
+    ]
     return GameStateResponse(
         game_id=game.game_id,
         mode=game.mode,
@@ -616,6 +634,8 @@ def _serialize_game_state(
         cube_value=game.cube_value,
         cube_owner=game.cube_owner,
         cube_offered_by=game.cube_offered_by,
+        resignation_offer=game.resignation_offer,
+        resignations=game.resignations,
         is_crawford=game.is_crawford,
         cube_block_reason=game.cube_block_reason(game.current_turn),
         turn_history=[_serialize_turn_move(turn) for turn in game.turn_history],
@@ -632,9 +652,9 @@ def _serialize_game_state(
         ),
         post_move_analysis=post_move_analysis,
         post_game_review=_compute_post_game_review(game),
-        opening_turns=game.opening_turns,
+        opening_turns=openings,
         dice_proof=(
-            game.dice_sequence.proof(game.opening_turns, finished=game.winner is not None)
+            game.dice_sequence.proof(openings, finished=game.winner is not None)
             if game.dice_sequence else None
         ),
     )
@@ -843,12 +863,27 @@ def _start_next_game_in_match(game: GameState, starting_player: PlayerColor) -> 
     game.pending_computer_turn = None
     game.last_computer_roll = None
     game.last_computer_move = None
+    game.opening_turns.append(len(game.turn_history))
     _initialize_opening_roll(game)
+
+
+def _award_game(game: GameState, winner: PlayerColor, points: int) -> None:
+    _set_score_for(game, winner, _score_for(game, winner) + points)
+    if _score_for(game, winner) < game.match_length:
+        _start_next_game_in_match(game, starting_player=winner)
+        return
+    game.winner = winner
+    game.current_dice_roll = None
+    game.cube_offered_by = None
+    game.computer_turn_phase = ComputerTurnPhase.IDLE if game.mode == GameMode.VS_COMPUTER else None
+    game.computer_turn_ready_at = None
+    game.pending_computer_turn = None
 
 
 def _draw_pair(game: GameState, *, opening: bool = False) -> tuple[int, int]:
     if game.dice_sequence:
-        return game.dice_sequence.pair(len(game.turn_history), opening=opening)
+        index = game.roll_index(len(game.turn_history), len(game.opening_turns))
+        return game.dice_sequence.pair(index, opening=opening)
     while True:
         pair = (randint(1, 6), randint(1, 6))
         if not opening or pair[0] != pair[1]:
@@ -865,9 +900,6 @@ def _roll_for_turn(game: GameState) -> DiceRoll:
 
 def _initialize_opening_roll(game: GameState) -> None:
     """Roll-off for first turn: higher die starts, and that roll is the opening turn roll."""
-    index = len(game.turn_history)
-    if index not in game.opening_turns:
-        game.opening_turns.append(index)
     white_open, black_open = _draw_pair(game, opening=True)
 
     if white_open > black_open:
@@ -1300,18 +1332,7 @@ def _apply_turn_and_advance(game: GameState, turn_move: TurnMove) -> None:
 
     if game.board_state.borne_off_counts[turn_move.player] >= 15:
         points_won = _calculate_game_points(game.board_state, turn_move.player, game.cube_value)
-        _set_score_for(game, turn_move.player, _score_for(game, turn_move.player) + points_won)
-        if _score_for(game, turn_move.player) >= game.match_length:
-            game.winner = turn_move.player
-            game.current_dice_roll = None
-            game.cube_offered_by = None
-            game.computer_turn_phase = (
-                ComputerTurnPhase.IDLE if game.mode == GameMode.VS_COMPUTER else None
-            )
-            game.computer_turn_ready_at = None
-            game.pending_computer_turn = None
-            return
-        _start_next_game_in_match(game, starting_player=turn_move.player)
+        _award_game(game, turn_move.player, points_won)
         return
 
     game.current_turn = BoardState.opponent(game.current_turn)
@@ -1697,12 +1718,7 @@ def _resolve_cube(game: GameState, action: str) -> None:
         return
 
     # Passing concedes this game at the old stake. No turn or dice are consumed.
-    _set_score_for(game, offerer, _score_for(game, offerer) + game.cube_value)
-    if _score_for(game, offerer) >= game.match_length:
-        game.winner = offerer
-        game.cube_offered_by = None
-    else:
-        _start_next_game_in_match(game, starting_player=offerer)
+    _award_game(game, offerer, game.cube_value)
 
 
 @app.post("/games/{game_id}/cube/offer", response_model=GameStateResponse)
@@ -1761,6 +1777,106 @@ async def respond_double(
     return response
 
 
+def _computer_accepts_resignation(game: GameState, offer: Resignation) -> bool:
+    # A guaranteed match win or the full loss visible on the board is enough.
+    need = game.match_length - _score_for(game, COMPUTER_PLAYER)
+    if offer.points >= min(need, _calculate_game_points(game.board_state, COMPUTER_PLAYER, game.cube_value)):
+        return True
+
+    # Otherwise compare the guaranteed points with playing on, accounting for
+    # any exposed dice. Gammons include backgammons in the engine estimates.
+    engine = COMPUTER_RANKING_ENGINE
+    best = None
+    if offer.dice_roll:
+        best = engine.rank_moves(game.board_state, offer.dice_roll, offer.player).best_move
+    ev = best.evaluation if best else engine.evaluate_position(game.board_state, offer.player)
+    cube = game.cube_value
+    single, gammon, backgammon = (min(need, n * cube) for n in (1, 2, 3))
+    expected = (
+        ev.lose_probability * single
+        + ev.gammon_lose_probability * (gammon - single)
+        + ev.backgammon_lose_probability * (backgammon - gammon)
+        - ev.win_probability * min(cube, game.match_length - _score_for(game, offer.player))
+    )
+    return offer.points >= expected
+
+
+def _accept_resignation(game: GameState, offer: Resignation) -> None:
+    game.resignations.append(offer)
+    _award_game(game, BoardState.opponent(offer.player), offer.points)
+
+
+@app.post("/games/{game_id}/resign/offer", response_model=GameStateResponse)
+async def offer_resignation(
+    game_id: str, request: ResignRequest, player_id: str | None = None
+) -> GameStateResponse:
+    game = _get_game_or_404(game_id)
+    if game.mode == GameMode.ONLINE_MULTIPLAYER:
+        if _require_online_player(game, player_id, require_current_turn=True) != request.player:
+            raise HTTPException(status_code=403, detail="You can only resign your own game.")
+    if game.mode == GameMode.VS_COMPUTER and request.player == COMPUTER_PLAYER:
+        raise HTTPException(status_code=403, detail="You cannot resign for the computer.")
+    if game.winner or game.cube_offered_by or game.resignation_offer:
+        raise HTTPException(status_code=400, detail="Cannot resign after the match or during an offer.")
+    if request.game_number != len(game.opening_turns) or request.turn_index != len(game.turn_history):
+        raise HTTPException(status_code=409, detail="The turn changed. Check the current score.")
+    if request.player != game.current_turn:
+        raise HTTPException(status_code=400, detail="You can only resign on your turn.")
+    opponent = BoardState.opponent(request.player)
+    if request.multiplier == 2:
+        if game.board_state.borne_off_counts[request.player]:
+            raise HTTPException(status_code=400, detail="You already bore off a checker. Offer a single.")
+        if _score_for(game, opponent) + game.cube_value >= game.match_length:
+            raise HTTPException(status_code=400, detail="A single already decides the match.")
+
+    offer = Resignation(
+        **request.model_dump(), points=game.cube_value * request.multiplier,
+        dice_roll=game.current_dice_roll,
+    )
+    if game.mode == GameMode.VS_COMPUTER:
+        position = replace(game, board_state=game.board_state.copy())
+        accepted = await run_in_threadpool(_computer_accepts_resignation, position, offer)
+        if (game.winner or game.cube_offered_by or game.current_dice_roll is not offer.dice_roll
+                or game.cube_value != position.cube_value or request.game_number != len(game.opening_turns)
+                or request.turn_index != len(game.turn_history)):
+            raise HTTPException(status_code=409, detail="The position changed during the offer.")
+        if not accepted:
+            reason = "Try offering a gammon or play on." if offer.multiplier == 1 else "A backgammon is still possible. Play on."
+            raise HTTPException(status_code=400, detail=f"The computer declined. {reason}")
+        _accept_resignation(game, offer)
+    else:
+        game.resignation_offer = offer
+    _save_game(game)
+    response = _serialize_game_state(game)
+    await BROADCASTS.broadcast_game_state(game)
+    return response
+
+
+@app.post("/games/{game_id}/resign/respond", response_model=GameStateResponse)
+async def respond_resignation(
+    game_id: str, request: ResignResponseRequest, player_id: str | None = None
+) -> GameStateResponse:
+    game = _get_game_or_404(game_id)
+    offer = game.resignation_offer
+    if not offer:
+        raise HTTPException(status_code=400, detail="No pending resignation.")
+    opponent = BoardState.opponent(offer.player)
+    if game.mode == GameMode.ONLINE_MULTIPLAYER and _require_online_player(game, player_id) != opponent:
+        raise HTTPException(status_code=403, detail="Only the opponent may respond.")
+    if request.player != opponent:
+        raise HTTPException(status_code=400, detail="Only the opponent may respond.")
+    if (request.game_number != offer.game_number or request.turn_index != offer.turn_index
+            or request.multiplier != offer.multiplier):
+        raise HTTPException(status_code=409, detail="This resignation offer has changed.")
+    game.resignation_offer = None
+    if request.accept:
+        _accept_resignation(game, offer)
+    _save_game(game)
+    response = _serialize_game_state(game)
+    await BROADCASTS.broadcast_game_state(game)
+    return response
+
+
 @app.get("/games/{game_id}", response_model=GameStateResponse)
 def get_game(game_id: str) -> GameStateResponse:
     game = _get_game_or_404(game_id)
@@ -1792,17 +1908,20 @@ async def roll_dice(game_id: str, player_id: str | None = None) -> RollDiceRespo
         )
     if game.cube_offered_by is not None:
         raise HTTPException(status_code=400, detail="Resolve pending cube offer first.")
+    if game.resignation_offer:
+        raise HTTPException(status_code=400, detail="Resolve the resignation offer first.")
 
     game.current_dice_roll = _roll_for_turn(game)
     _save_game(game)
-    await BROADCASTS.broadcast_game_state(game)
-    return RollDiceResponse(
+    response = RollDiceResponse(
         game_id=game.game_id,
         player=game.current_turn,
         dice_roll=DiceRollModel(
             die_1=game.current_dice_roll.die_1, die_2=game.current_dice_roll.die_2
         ),
     )
+    await BROADCASTS.broadcast_game_state(game)
+    return response
 
 
 @app.post("/games/{game_id}/move", response_model=GameStateResponse)
@@ -1824,6 +1943,8 @@ async def apply_turn_move(
         )
     if game.cube_offered_by is not None:
         raise HTTPException(status_code=400, detail="Resolve pending cube offer first.")
+    if game.resignation_offer:
+        raise HTTPException(status_code=400, detail="Resolve the resignation offer first.")
 
     if game.mode == GameMode.VS_COMPUTER and game.current_turn == COMPUTER_PLAYER:
         raise HTTPException(
@@ -1926,7 +2047,7 @@ async def apply_turn_move(
         game=game,
     )
 
-    if game.current_dice_roll is not active_roll:
+    if game.current_dice_roll is not active_roll or game.resignation_offer:
         raise HTTPException(status_code=409, detail="This turn was already played.")
     context = _turn_context(game)
     try:
@@ -2020,7 +2141,7 @@ def _finished_luck(game_id: str) -> MatchLuck:
     if not game.winner or not history or len(history) != len(game.turn_history):
         raise HTTPException(409, "The completed match history is not available yet.")
     try:
-        return summarize(history, game.opening_turns)
+        return summarize(history, game.opening_turns, len(game.resignations))
     except (subprocess.SubprocessError, OSError, ValueError) as exc:
         raise HTTPException(503, "Could not estimate dice luck. Please retry.") from exc
 

@@ -68,7 +68,7 @@ def _basic_turn(entry, after: BoardState, opening: bool) -> TurnChances:
     return TurnChances(0.5 if opening else total / 36, best, played)
 
 
-def summarize(history: list["TurnHistoryEntry"], openings: list[int]) -> MatchLuck:
+def summarize(history: list["TurnHistoryEntry"], openings: list[int], resignations: int = 0) -> MatchLuck:
     starts = set(openings)
     # An older saved match may lack the historical score or cube. Never mix
     # game-win and match-win units within the same comparison.
@@ -83,8 +83,8 @@ def summarize(history: list["TurnHistoryEntry"], openings: list[int]) -> MatchLu
         completed += int(after.borne_off_counts[entry.player] == 15)
         positions.append((entry, after, i in starts))
 
-    games = len(starts)
-    drops = max(0, games - completed)
+    games = len(openings)
+    drops = max(0, games - completed - resignations)
     with _workers:
         if GnuBgEngine.is_available():
             rows = GnuBgEngine.board_state_to_gnubg_board

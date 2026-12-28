@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { PlayerColor } from "../lib/boardAdapter";
 import {
-  cubeAction, cubeGroups, cubeLabel, cubeSummary, cubeTitle, type CubeAction,
+  cubeAction, cubeGroups, cubeHasCheckerTurn, cubeLabel, cubeSummary, cubeTitle, type CubeAction,
   type CubeDecision, type CubeReviewPage,
 } from "../lib/cubeReview";
 
@@ -171,7 +171,7 @@ export function CubeReviewPanel({
           {options("key", focus.length < personal.length ? "Key decisions" : player && personal.length ? "Your decisions" : "All decisions", focus)}
           {focus.length < personal.length && options("mine", player ? "All your decisions" : "All decisions", personal)}
           {personal.length > 0 && personal.length < all.length && options("all", "Both players", all)}
-          {d.response !== "pass" && (
+          {cubeHasCheckerTurn(d) && (
             <optgroup label="After the cube decision">
               <option value="turn">Review checker play · Turn {d.turn_index + 1}</option>
             </optgroup>

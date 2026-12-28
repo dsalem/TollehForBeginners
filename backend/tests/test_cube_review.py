@@ -1,9 +1,11 @@
+from dataclasses import replace
+
 import pytest
 from fastapi.testclient import TestClient
 
 from backend.app import cube_review, main
 from backend.app.cube import CubeEvaluation
-from backend.app.domain import BoardState, CubeDecision, GameMode, GameState, PlayerColor
+from backend.app.domain import BoardState, CubeDecision, DiceRoll, GameMode, GameState, PlayerColor, Resignation
 
 WHITE, BLACK = PlayerColor.WHITE, PlayerColor.BLACK
 
@@ -56,6 +58,20 @@ def test_plays_on_for_gammon_and_does_not_count_ties(monkeypatch):
     assert all(d.verdict == "close" for d in cube_review.review_position(position("pass"), 5))
 
 
+@pytest.mark.parametrize("response,dice", [
+    (None, DiceRoll(6, 3)), ("take", None), ("take", DiceRoll(2, 4)),
+])
+def test_cube_before_resignation_has_no_checker_link(monkeypatch, response, dice):
+    game = GameState.new_game("resigned", GameMode.LOCAL, match_length=9)
+    game.resignations = [Resignation(BLACK, 1, 4 if response else 2, 18, 2, dice)]
+    game.cube_history = [position(index=17), position(response), replace(position(), game_number=3)]
+    monkeypatch.setattr(cube_review, "evaluate_cube", lambda _: CubeEvaluation(True, True, False, "estimate"))
+    first, *resigned, next_game = cube_review.review_page(game, 0).decisions
+    assert first.has_checker_turn and next_game.has_checker_turn
+    assert [d.action for d in resigned] == (["double", "take"] if response else ["roll"])
+    assert all(not d.has_checker_turn for d in resigned)
+
+
 def test_review_is_post_match_only_and_paginates_whole_offers(monkeypatch):
     game = GameState.new_game("review-pages", GameMode.LOCAL, match_length=5)
     game.cube_history = [position(), position("pass", 20), position("take", 22)]
@@ -77,9 +93,11 @@ def test_review_is_post_match_only_and_paginates_whole_offers(monkeypatch):
     first = client.get(path).json()
     assert first["next_offset"] == 2 and first["partial"] and first["total"] == 3
     assert [d["action"] for d in first["decisions"]] == ["roll", "double", "pass"]
+    assert [d["has_checker_turn"] for d in first["decisions"]] == [True, False, False]
     last = client.get(path, params={"offset": 2}).json()
     assert last["next_offset"] is None and len(seen) == 3
     offer, reply = last["decisions"]
+    assert offer["has_checker_turn"] and reply["has_checker_turn"]
     assert offer["score"] == {"WHITE": 1, "BLACK": 0}
     assert offer["player"] == "BLACK" and reply["player"] == "WHITE"
     assert reply["verdict"] == "error" and reply["source"] == "estimate"

@@ -1,6 +1,7 @@
 import { checkerPath, flightTimeline } from "../app/lib/checkerPath.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
+import { computePipCount } from "../app/lib/boardAdapter.ts";
 import { isOpponentTurn, planTurn } from "../app/lib/turnPlayback.ts";
 
 function position() {
@@ -21,6 +22,19 @@ function black(...moves) {
   };
 }
 
+test("both sides start 167 pips from bearing off and move in opposite directions", () => {
+  const board = position();
+  for (const [point, count] of [[24, 2], [13, 5], [8, 3], [6, 5]]) {
+    board.points[point - 1] = { owner: "WHITE", checker_count: count };
+    board.points[24 - point] = { owner: "BLACK", checker_count: count };
+  }
+  assert.equal(computePipCount(board, "WHITE"), 167);
+  assert.equal(computePipCount(board, "BLACK"), 167);
+  const [move] = planTurn(board, black([1, 5]));
+  assert.equal(computePipCount(move.after, "BLACK"), 163);
+  assert.equal(computePipCount(move.after, "WHITE"), 167);
+});
+
 test("computer and online moves play only for their opponent", () => {
   assert.equal(isOpponentTurn("VS_COMPUTER", null, "BLACK"), true);
   assert.equal(isOpponentTurn("VS_COMPUTER", null, "WHITE"), false);
@@ -37,6 +51,10 @@ test("a bar entry hits a blot, then the same checker joins a stack", () => {
   before.points[6] = {owner: "BLACK", checker_count: 3};
   const original = structuredClone(before);
   const [first, second] = planTurn(before, black([null, 3], [3, 7]));
+  assert.equal(computePipCount(first.before, "WHITE"), 28);
+  assert.equal(computePipCount(first.after, "WHITE"), 50);
+  assert.equal(computePipCount(first.before, "BLACK") - computePipCount(first.after, "BLACK"), 3);
+  assert.equal(computePipCount(second.before, "BLACK") - computePipCount(second.after, "BLACK"), 4);
   assert.deepEqual(before, original);
   assert.deepEqual(first.from, {location: "bar", index: 1});
   assert.deepEqual(first.to, {location: 3, index: 0});
@@ -57,6 +75,7 @@ test("all four moves of doubles land in distinct bear-off slots", () => {
   before.points[23] = {owner: "BLACK", checker_count: 4};
   before.borne_off_counts.BLACK = 11;
   const frames = planTurn(before, black(...Array(4).fill([24, null])));
+  assert.deepEqual(frames.map(f => computePipCount(f.after, "BLACK")), [3, 2, 1, 0]);
   assert.deepEqual(frames.map(f => f.from.index), [3, 2, 1, 0]);
   assert.deepEqual(frames.map(f => f.to.index), [11, 12, 13, 14]);
   assert.equal(frames.at(-1).after.borne_off_counts.BLACK, 15);

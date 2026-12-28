@@ -569,6 +569,10 @@ button.cube-reopen:enabled:hover {
   pointer-events: none;
   white-space: nowrap;
 }
+.board-shell > :is(.cube-notice, .cube-reopen) {
+  z-index: 4;
+  font-size: clamp(12px, 2vw, 18px);
+}
 .cube-dialog {
   width: min(390px, calc(100vw - 24px));
   max-height: calc(100dvh - 16px);
@@ -640,6 +644,43 @@ button.cube-reopen:enabled:hover {
   color: var(--green);
   text-decoration: underline;
   text-underline-offset: 3px;
+}
+.game-menu-actions,
+.resign-choices {
+  display: grid;
+  gap: 10px;
+  margin: 14px 0 8px;
+}
+.resign-choices {
+  grid-template-columns: 1fr 1fr;
+}
+.resign-choices button {
+  font-size: 14px;
+  padding: 9px 3px;
+  transition: none;
+}
+.resign-choices span {
+  display: block;
+  font-size: 17px;
+  margin-top: 3px;
+}
+.resign-dialog p + p {
+  margin-top: 6px;
+}
+.resign-dialog [role="alert"],
+.turn .resign-link {
+  color: #873b28;
+}
+.turn .resign-link {
+  background: transparent;
+  border: none;
+  font-size: 14px;
+  justify-self: center;
+}
+.game-over-resignation {
+  margin-top: 4px;
+  font: 600 14px/1.3 "Segoe UI", system-ui, sans-serif;
+  letter-spacing: 0;
 }
 @media (max-height: 420px) {
   .cube-dialog {
@@ -2069,6 +2110,62 @@ button.cube-reopen:enabled:hover {
 
 .pixi-board-shell {
   container-type: inline-size;
+}
+/* The bear-off trays remain tappable through the counters. */
+.tray-pips {
+  position: absolute;
+  left: 92.42%;
+  transform: translate(-50%, -50%);
+  width: 6.9%;
+  height: 9.5%;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  color: #fff7df;
+  background: linear-gradient(150deg, #294c70, #0e213a 85%);
+  border: max(1px, 0.12cqw) solid #e7b965;
+  border-radius: 0.85cqw;
+  box-shadow: inset 0 0.1cqw 0.15cqw #fff5, 0 0.16cqw 0.3cqw #23140a80;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+.tray-pips[data-player="WHITE"] {
+  color: #382815;
+  background: linear-gradient(150deg, #fffdf2, #f7e0ac);
+}
+.tray-pips span {
+  font-size: 1.4cqw;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.09em;
+}
+.tray-pips b {
+  font-size: 2.8cqw;
+}
+.tray-pips.upper { top: 18.85%; }
+.tray-pips.lower { top: 65.38%; }
+/* On small boards the fullscreen target fills the top tray. Pair the
+   counters between the two stacks instead, clear of all 15 checkers. */
+@container (max-width: 655px) {
+  .tray-pips {
+    width: 7.8%;
+    height: 10.5%;
+  }
+  .tray-pips.upper { top: 52.5%; }
+  .tray-pips.lower { top: 63.6%; }
+  .tray-pips b { font-size: 3.2cqw; }
+  .tray-pips span { font-size: 1.7cqw; }
+}
+@container (max-width: 400px) {
+  .pixi-fullscreen-button {
+    top: 1cqw;
+    right: 1cqw;
+    height: min(42px, 12cqw);
+    min-height: 0;
+  }
 }
 /* Keep the original right-hand Undo target fixed. The empty Done slot
    lets taps through to the board while the player is still moving. */

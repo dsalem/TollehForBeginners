@@ -9,6 +9,7 @@ from .backgammon import (
     MoveValidationError,
     PlayerColor,
     Point,
+    Resignation,
     SingleCheckerMove,
     TurnMove,
 )
@@ -24,6 +25,7 @@ __all__ = [
     "MoveValidationError",
     "PlayerColor",
     "Point",
+    "Resignation",
     "SingleCheckerMove",
     "TurnMove",
 ]

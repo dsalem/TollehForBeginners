@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, type ReactNode } from "react";
 import type { PlayerColor } from "../lib/boardAdapter";
+import type { RollTurn } from "../lib/diceHistory";
 import { diceStats } from "../lib/diceStats";
 import type { ObservedRoll } from "../lib/verifyDice";
 import styles from "./DiceReport.module.css";
@@ -33,7 +34,7 @@ const players = ["WHITE", "BLACK"] as const;
 type Props = {
   rolls: ObservedRoll[];
   names: Record<PlayerColor, string>;
-  passes?: ReadonlySet<number>;
+  rollTurns: RollTurn[];
   live: boolean;
   status: keyof typeof verification;
   commitment?: string;
@@ -47,7 +48,7 @@ type Props = {
 export default function DiceReport({
   rolls,
   names,
-  passes,
+  rollTurns,
   live,
   status,
   commitment,
@@ -188,22 +189,29 @@ export default function DiceReport({
             </tbody>
           </table>
           <p>
-            Passes count. Each opening roll uses one die per side, so we exclude it from both
-            tables.
+            Passes and rolls before resignation count. Each opening roll uses one die per side,
+            so we exclude it from both tables.
           </p>
         </section>
 
         <section>
           <h3>Roll history</h3>
-          <p>
-            {onReview
-              ? "Select a roll to see the position, then choose Luck for the odds."
-              : "Select a completed roll to see the odds from that position."}
-          </p>
+          {rollTurns.some(Boolean) && (
+            <p>
+              {onReview
+                ? "Select a completed turn to see the position, then choose Luck for the odds."
+                : "Select a completed turn to see the odds from that position."}
+            </p>
+          )}
           <ol className={styles.history}>
             {rolls.map(({ player, dice_roll, opening }, i) => {
               const current = live && i === rolls.length - 1;
-              const badges = [opening && "Opening", passes?.has(i) && "Pass", current && "Live"];
+              const turn = rollTurns[i];
+              const badges = [
+                opening && "Opening",
+                turn?.pass && "Pass",
+                current ? "Live" : !turn && "Resigned",
+              ];
               const row = (
                 <>
                   <span>#{i + 1}</span>
@@ -216,14 +224,14 @@ export default function DiceReport({
               );
               return (
                 <li key={i}>
-                  {current ? (
+                  {!turn ? (
                     <div>{row}</div>
                   ) : onReview ? (
                     <button
                       type="button"
                       onClick={() => {
                         close();
-                        onReview(i);
+                        onReview(turn.index);
                       }}
                     >
                       {row}
@@ -231,7 +239,7 @@ export default function DiceReport({
                     </button>
                   ) : (
                     renderLuck(
-                      i,
+                      turn.index,
                       <>
                         {row}
                         <span aria-hidden="true">›</span>
