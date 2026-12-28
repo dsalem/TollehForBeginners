@@ -630,7 +630,7 @@ legend span {
    Game-over overlay — full-board mask + centred result card with continue.
    ─────────────────────────────────────────────────────────────────────── */
 .game-over-banner {
-  position: absolute;
+  position: fixed;
   inset: 0;
   z-index: 20;
   display: flex;
@@ -645,7 +645,7 @@ legend span {
   padding: 16px;
 }
 .game-over-card {
-  width: min(420px, 92%);
+  width: min(456px, 100%);
   background: linear-gradient(180deg, #fbf6e8 0%, #f1e7c9 100%);
   color: #1c1207;
   padding: 22px 24px;
@@ -704,6 +704,10 @@ legend span {
   display: flex;
   align-items: stretch;
   gap: 8px;
+  position: sticky;
+  bottom: 0;
+  background: #f1e7c9;
+  box-shadow: 0 -5px 9px #f1e7c9, 0 10px 0 10px #f1e7c9;
 }
 .game-over-actions button {
   flex: 1;
@@ -745,8 +749,9 @@ legend span {
   font-weight: 700;
 }
 .perf-help-btn {
-  width: 22px;
-  height: 22px;
+  width: 32px;
+  min-height: 32px;
+  padding: 0;
   border-radius: 50%;
   border: 1px solid rgba(28, 18, 7, 0.35);
   background: transparent;
@@ -1741,8 +1746,63 @@ legend span {
   min-height: 38px;
 }
 .game-over-card {
-  max-height: 96dvh;
+  max-height: calc(100dvh - 24px);
   overflow-y: auto;
+  overscroll-behavior: contain;
+}
+@media (min-width: 690px), (min-width: 595px) and (max-height: 520px) {
+  .game-over-card {
+    width: min(786px, 100%);
+    display: grid;
+    align-items: start;
+    column-gap: 18px;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .game-over-headline, .game-over-stats, .game-over-actions {
+    grid-column: 1 / -1;
+  }
+  .game-over-luck {
+    grid-column: 1;
+    grid-row: 3 / 5;
+    margin-bottom: 14px;
+  }
+  .game-over-card .perf-section {
+    margin: 0 0 8px;
+    padding: 0;
+    border: none;
+    min-width: 0;
+  }
+  .game-over-card .results-dice {
+    grid-column: 2;
+    align-self: end;
+  }
+  .game-over-card .perf-column {
+    min-width: 0;
+  }
+  .game-over-card .perf-mistake-lbl {
+    letter-spacing: 0;
+    font-size: clamp(7px, 1vw, 9px);
+  }
+}
+@media (max-width: 689px) and (min-height: 521px), (max-width: 594px) {
+  .game-over-card { padding: 14px; }
+  .game-over-card .perf-section { margin: 8px 0 12px; padding: 0; border: 0; }
+  .game-over-card .perf-section-head { margin-bottom: 4px; }
+  .game-over-stats { margin-bottom: 10px; }
+  .game-over-headline { margin-bottom: 10px; font-size: 26px; }
+  .game-over-card .perf-mistake-lbl { font-size: 8px; letter-spacing: 0; }
+  .game-over-card .perf-column { padding: 7px; min-width: 0; }
+  .game-over-card .perf-tier { font-size: 18px; }
+}
+@media (min-width: 595px) and (max-height: 520px) {
+  .game-over-card { padding: 10px 14px; column-gap: 12px; }
+  .game-over-headline { grid-column: 1; grid-row: 1; text-align: left; align-self: center; }
+  .game-over-stats { grid-column: 2; grid-row: 1; margin-bottom: 6px; }
+  .game-over-luck { grid-column: 1; grid-row: 2 / 4; margin-bottom: 8px; }
+  .game-over-card .perf-section { grid-column: 2; grid-row: 2; }
+  .game-over-card .perf-section-head { margin-bottom: 2px; }
+  .game-over-card .perf-help-btn { min-height: 24px; width: 24px; }
+  .game-over-card .results-dice { grid-row: 3; min-height: 35px; padding: 5px 7px; }
 }
 @media (max-width: 720px) {
   .table-art {

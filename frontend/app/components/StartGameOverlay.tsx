@@ -56,10 +56,10 @@ export default function StartGameOverlay({
   const [copied, setCopied] = useState(false);
   const code = joinCodeInput.trim();
   const labels = {
-    BEGINNER: "Learn the rules against a casual opponent.",
-    INTERMEDIATE: "Practice against an engine that picks its top move.",
-    ADVANCED: "Face a mix of the engine’s two strongest moves.",
-    EXPERT: "Challenge the engine at its strongest setting.",
+    BEGINNER: "The computer picks a legal move at random.",
+    INTERMEDIATE: "Intermediate and Expert both play the engine’s top choice.",
+    ADVANCED: "The computer picks at random from the engine’s top two moves.",
+    EXPERT: "Intermediate and Expert both play the engine’s top choice.",
   };
   const gamesPlayed =
     stats &&

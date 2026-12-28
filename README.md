@@ -14,6 +14,14 @@ Computer and online opponent turns play one move at a time. Use **Skip animation
 
 ## Checking dice and luck
 
+The results screen compares **Dice luck** and **Lost on moves** for both players. Each number adds up changes in estimated win chance, in percentage points. Suppose you had a 40% chance before rolling, the best play with your roll gave you 55%, and your actual move left you at 50%. The dice helped by 15 points and your choice cost 5. If you have to pass, the roll can hurt but the forced play costs nothing.
+
+For each position the server compares the best achievable win chance on the actual roll with the average best chance across 36 ordered outcomes. Opening rolls include the chance of starting and exclude ties. Both sides use the same static evaluation, including computer turns. The gap between their dice totals shows who was luckier. The gap between their move losses shows who gave up fewer chances. **Key turns and calculation** links to the largest dice swing and each side’s costliest move. Choose **Luck** on that turn to see the three estimates.
+
+GNU Backgammon uses the score and cube from the start of each turn and estimates match chances with the cube held fixed. Earlier saved matches without those values, and installations using the basic evaluator, show game win chances instead. The comparison excludes cube decisions. Totals can exceed 100 and may differ from the deeper move review. They estimate which factor mattered more, without establishing what would have happened with different rolls.
+
+**Level of play** is a separate rating for the match. PR equals 1,000 times average equity lost per analyzed turn. Lower is better. Advanced requires more than 8 and at most 12. Beginner means more than 25. The computer difficulty setting controls how it picks a move. Beginner randomly chooses a legal play. Advanced randomly chooses between the top two legal candidates. Intermediate and Expert currently both take the top choice.
+
 Choose **Dice report** by the score or **Dice** on the board rail, including in full screen. The report counts each regular roll once, even on forced passes. It shows doubles, the average sum of the two dice and counts of each face. Opening rolls appear in the log separately because each side contributes one die and ties are rerolled. Expect variation in short matches.
 
 During play, select any completed roll in the report to see the odds. When the match ends, open **Dice report**, choose a roll, then choose **Luck** to see what was possible from the original board. Each opportunity counts all legal rolls that allow it, even if several different moves work. A hit on a specific point includes hitting and moving on. There are 36 ordered outcomes, or 30 non-tied outcomes for the player who won an opening roll. One roll can allow several different plays.

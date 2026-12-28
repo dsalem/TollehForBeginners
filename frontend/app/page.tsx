@@ -12,6 +12,8 @@ import MistakeCard from "./components/MistakeCard";
 import GameOverBanner from "./components/GameOverBanner";
 import DiceReport from "./components/DiceReport";
 import LuckAnalysis from "./components/LuckAnalysis";
+import MatchLuck from "./components/MatchLuck";
+import type { MatchLuck as LuckSummary } from "./lib/matchLuck";
 import { deviceSeed, diceRecord, type DiceStart } from "./lib/diceRecord";
 import { useDiceReport } from "./lib/useDiceReport";
 import type { DiceProof } from "./lib/verifyDice";
@@ -424,6 +426,7 @@ function extractLegalMoveHints(detail: unknown): string[] {
 // generous ceiling. An idle Railway Free service can also need time to
 // wake up on any request, including one made after a break mid-game.
 const ANALYSIS_BLOCKING_PATTERNS: RegExp[] = [
+  /\/games\/[^/]+\/match-luck$/,
   /\/games\/[^/]+\/move$/,
   /\/games\/[^/]+\/computer\/step$/,
   /\/games\/[^/]+\/analysis$/,
@@ -501,6 +504,22 @@ export default function Home() {
   const hostStart = useRef<DiceStart | null>(null);
   const dice = useDiceReport(game, ledger);
   const [reportOpen, setReportOpen] = useState(false);
+  const [luck, setLuck] = useState<LuckSummary | "failed" | null>(null);
+  const [luckRetry, setLuckRetry] = useState(0);
+  const completedId = game?.winner ? game.game_id : null;
+  useEffect(() => {
+    setLuck(null);
+    if (!completedId) return;
+    let cancelled = false;
+    void apiRequest<LuckSummary>(`/games/${completedId}/match-luck`)
+      .then((summary) => {
+        if (!cancelled) setLuck(summary);
+      })
+      .catch(() => {
+        if (!cancelled) setLuck("failed");
+      });
+    return () => { cancelled = true; };
+  }, [completedId, luckRetry]);
   const [selectedSource, setSelectedSource] = useState<SourceSelection | null>(null);
   // Validate rapid taps against the complete draft while drawing the queue
   // one checker at a time. Drags already moved on screen with the pointer.
@@ -2040,6 +2059,8 @@ export default function Home() {
         turn={index + 1}
         player={playerName(turn.player)}
         dice={turn.dice_roll}
+        chances={luck && luck !== "failed" ? luck.turns[index] : undefined}
+        basis={luck && luck !== "failed" ? luck.basis : undefined}
         path={`/games/${game.game_id}/luck/${index}`}
         request={apiRequest}
       >
@@ -2320,6 +2341,18 @@ export default function Home() {
                         // Computer's PR isn't meaningful (it IS the engine), so
                         // hide its column in vs-computer mode.
                         hideOpponentPerf={game.mode === "VS_COMPUTER"}
+                        difficulty={game.computer_difficulty}
+                        luck={
+                          <MatchLuck
+                            analysis={luck}
+                            history={game.move_history}
+                            first={onlinePlayerColor ?? "WHITE"}
+                            names={{WHITE: playerName("WHITE"), BLACK: playerName("BLACK")}}
+                            winner={game.winner}
+                            onTurn={(index) => reviewTurn(index, "turns")}
+                            onRetry={() => setLuckRetry((n) => n + 1)}
+                          />
+                        }
                         mistakeCount={reviewMistakes.length}
                         diceStatus={dice.status}
                         onDiceReport={() => setReportOpen(true)}

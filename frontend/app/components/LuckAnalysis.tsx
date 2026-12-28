@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import type { DiceRoll } from "../lib/boardAdapter";
+import { impact, signedPoints, type Chances } from "../lib/matchLuck";
 import styles from "./DiceReport.module.css";
 
 type Luck = {
@@ -14,6 +15,8 @@ type Props = {
   turn: number;
   player: string;
   dice: DiceRoll;
+  chances?: Chances;
+  basis?: "game" | "match";
   path: string;
   request: (path: string) => Promise<Luck>;
   children?: ReactNode;
@@ -21,7 +24,16 @@ type Props = {
 
 // Only ask the server for the selected position. It enumerates legal plays
 // for every possible pair, which would be expensive for an entire match.
-export default function LuckAnalysis({ turn, player, dice, path, request, children }: Props) {
+export default function LuckAnalysis({
+  turn,
+  player,
+  dice,
+  chances,
+  basis,
+  path,
+  request,
+  children,
+}: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useId();
   const [open, setOpen] = useState(false);
@@ -67,6 +79,29 @@ export default function LuckAnalysis({ turn, player, dice, path, request, childr
             <strong>
               Turn {turn} · {player} · {dice.die_1}–{dice.die_2}
             </strong>
+            {chances && (
+              <section className={styles.turnImpact} aria-label="Win chance on this turn">
+                <b>Estimated {basis} win chance</b>
+                <dl>
+                  <div>
+                    <dt>Before roll</dt>
+                    <dd>{(chances.before * 100).toFixed(1)}%</dd>
+                  </div>
+                  <div>
+                    <dt>Best play</dt>
+                    <dd>{(chances.best * 100).toFixed(1)}%</dd>
+                  </div>
+                  <div>
+                    <dt>As played</dt>
+                    <dd>{(chances.played * 100).toFixed(1)}%</dd>
+                  </div>
+                </dl>
+                <p>
+                  Dice {signedPoints(impact(chances).dice)} · Moves{" "}
+                  {signedPoints(-impact(chances).cost)} percentage points
+                </p>
+              </section>
+            )}
             {result ? (
               <>
                 <h3>What could the dice do?</h3>

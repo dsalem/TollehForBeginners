@@ -20,6 +20,25 @@
 .report::backdrop {
   background: #061c19bc;
 }
+.turnImpact {
+  margin-top: 12px;
+  border-radius: 10px;
+  padding: 12px;
+  background: #e8f0e4;
+  font-variant-numeric: tabular-nums;
+}
+.turnImpact dl {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 10px 0;
+  font-size: 12px;
+}
+.turnImpact dd {
+  margin: 2px 0;
+  font-weight: 700;
+  font-size: 19px;
+}
 .odds {
   margin: 14px 0;
   padding: 0;

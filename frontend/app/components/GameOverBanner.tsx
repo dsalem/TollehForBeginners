@@ -16,7 +16,7 @@
  * column shows — the computer's PR isn't meaningful (it IS the engine).
  */
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import type { PlayerPerf } from "../lib/perfRating";
 import { tierClass } from "../lib/perfRating";
 import type { DiceStatus } from "../lib/useDiceReport";
@@ -40,6 +40,8 @@ type Props = {
   diceStatus: DiceStatus;
   mistakeCount: number;
   onContinue: () => void;
+  luck: ReactNode;
+  difficulty?: string | null;
 };
 
 export default function GameOverBanner({
@@ -58,6 +60,8 @@ export default function GameOverBanner({
   diceStatus,
   mistakeCount,
   onContinue,
+  luck,
+  difficulty,
 }: Props) {
   const youWon = localPlayerColor !== null && winner === localPlayerColor;
   const youLost = localPlayerColor !== null && winner !== localPlayerColor;
@@ -121,7 +125,7 @@ export default function GameOverBanner({
           </div>
         </div>
         <div className="perf-loss">
-          {perf.totalEquityLoss.toFixed(2)} eq lost · {perf.movesAnalyzed} moves
+          {perf.totalEquityLoss.toFixed(2)} eq lost · {perf.movesAnalyzed} {perf.movesAnalyzed === 1 ? "turn" : "turns"}
         </div>
       </div>
     );
@@ -144,9 +148,12 @@ export default function GameOverBanner({
           </div>
         </div>
 
+        <div className="game-over-luck">{luck}</div>
         <div className="perf-section">
           <div className="perf-section-head">
-            <span className="perf-section-title">Level of play</span>
+            <span className="perf-section-title">
+              {hideOpponentPerf ? "Your level of play" : "Level of play"}
+            </span>
             <button
               type="button"
               className="perf-help-btn"
@@ -159,16 +166,20 @@ export default function GameOverBanner({
           </div>
           {showHelp ? (
             <div className="perf-help">
-              PR = avg millipoints of equity lost per move
-              (1000 × Σ loss / # moves), the GNU Backgammon / XG metric.
-              Lower is better. Tiers: World Class ≤ 5, Expert 5–8, Advanced
-              8–12, Intermediate 12–18, Casual 18–25, Beginner &gt; 25.
+              PR is 1,000 times the average equity lost per analyzed turn.
+              For example, 0.20 lost over 20 turns gives 10 PR (Advanced).
+              Lower is better. The rating uses the unrounded value for this match.
+              <br />
+              Up to 5 is World Class, then up to 8 Expert, up to 12 Advanced,
+              up to 18 Intermediate and up to 25 Casual. Above 25 is Beginner.
+              {difficulty && <> You played the computer on {difficulty.toLowerCase()} difficulty.
+                Your rating comes from your moves.</>}
             </div>
           ) : null}
           <div className={`perf-grid ${hideOpponentPerf ? "perf-grid-single" : ""}`}>
-            {renderPerfColumn(hideOpponentPerf ? "You" : `You (${myColor})`, myPerf)}
+            {renderPerfColumn(hideOpponentPerf ? "You" : localPlayerColor ? `You (${myColor})` : "White", myPerf)}
             {!hideOpponentPerf
-              ? renderPerfColumn(`Opponent (${oppColor})`, oppPerf)
+              ? renderPerfColumn(localPlayerColor ? `Opponent (${oppColor})` : "Black", oppPerf)
               : null}
           </div>
         </div>

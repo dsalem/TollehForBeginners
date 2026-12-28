@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import os
+import subprocess
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import Enum
+from functools import lru_cache
 from random import choice, choices
 from secrets import SystemRandom
 from string import ascii_uppercase, digits
@@ -39,6 +41,7 @@ from .engine import (
 from . import stats_db
 from . import dice as fair_dice
 from .luck import LuckAnalysis, analyze_luck
+from .match_luck import MatchLuck, summarize
 from .snapshots import SnapshotStore
 
 app = FastAPI(title="Backgammon API")
@@ -176,6 +179,8 @@ class TurnHistoryEntry:
     board_after: BoardState
     analysis_result: "PostMoveAnalysisResponse | None"
     timestamp: datetime
+    # Points still needed by mover and opponent, then the cube before this play.
+    match_context: tuple[int, int, int] | None = None
 
 
 class DiceRollModel(BaseModel):
@@ -1294,6 +1299,14 @@ def _apply_turn_and_advance(game: GameState, turn_move: TurnMove) -> None:
     game.turn_number += 1
 
 
+def _turn_context(game: GameState) -> tuple[int, int, int]:
+    return (
+        game.match_length - _score_for(game, game.current_turn),
+        game.match_length - _score_for(game, BoardState.opponent(game.current_turn)),
+        game.cube_value,
+    )
+
+
 def _record_turn_history_entry(
     *,
     game: GameState,
@@ -1303,6 +1316,7 @@ def _record_turn_history_entry(
     board_before: BoardState,
     board_after: BoardState,
     analysis_result: PostMoveAnalysisResponse | None,
+    match_context: tuple[int, int, int],
 ) -> None:
     history = GAME_MOVE_HISTORY.setdefault(game.game_id, [])
     history.append(
@@ -1314,6 +1328,7 @@ def _record_turn_history_entry(
             board_after=board_after,
             analysis_result=analysis_result,
             timestamp=datetime.now(UTC),
+            match_context=match_context,
         )
     )
 
@@ -1391,6 +1406,7 @@ def _advance_computer_phase(game: GameState) -> None:
             moves=[],
         )
         board_before = game.board_state.copy()
+        context = _turn_context(game)
         dice_roll_before = DiceRoll(
             die_1=game.current_dice_roll.die_1,
             die_2=game.current_dice_roll.die_2,
@@ -1422,6 +1438,7 @@ def _advance_computer_phase(game: GameState) -> None:
             board_before=board_before,
             board_after=game.board_state.copy(),
             analysis_result=None,
+            match_context=context,
         )
         game.pending_computer_turn = None
         game.computer_turn_phase = ComputerTurnPhase.MOVED
@@ -1868,6 +1885,7 @@ async def apply_turn_move(
 
     if game.current_dice_roll is not active_roll:
         raise HTTPException(status_code=409, detail="This turn was already played.")
+    context = _turn_context(game)
     try:
         _apply_turn_and_advance(game, requested_turn)
     except MoveValidationError as exc:
@@ -1881,6 +1899,7 @@ async def apply_turn_move(
         board_before=board_state_before_move,
         board_after=game.board_state.copy(),
         analysis_result=post_move_analysis,
+        match_context=context,
     )
 
     _save_game(game)
@@ -1923,6 +1942,25 @@ async def step_computer_turn(game_id: str) -> GameStateResponse:
     response = _serialize_game_state(game)
     await BROADCASTS.broadcast_game_state(game)
     return response
+
+
+@lru_cache(maxsize=128)
+def _finished_luck(game_id: str) -> MatchLuck:
+    game = _get_game_or_404(game_id)
+    history = GAME_MOVE_HISTORY.get(game_id, [])
+    if not game.winner or not history or len(history) != len(game.turn_history):
+        raise HTTPException(409, "The completed match history is not available yet.")
+    try:
+        return summarize(history, game.opening_turns)
+    except (subprocess.SubprocessError, OSError, ValueError) as exc:
+        raise HTTPException(503, "Could not estimate dice luck. Please retry.") from exc
+
+
+@app.get("/games/{game_id}/match-luck")
+def match_luck(game_id: str) -> MatchLuck:
+    # Score only finished, immutable histories. Keep the normal moves, socket
+    # updates and results screen independent of this potentially slow work.
+    return _finished_luck(game_id)
 
 
 @app.get("/games/{game_id}/luck/{index}")
