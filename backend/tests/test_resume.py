@@ -141,4 +141,6 @@ def test_pending_computer_turn_resumes_once_with_new_clock(restart, monkeypatch,
     assert restored["turn_number"] == 2
     assert restored["turn_history"] == [expected]
     assert restored["move_history"][0]["move_played"] == expected
+    assert restored["move_history"][0]["analysis_result"]["your_move"] == expected
+    assert restored["move_history"] == played["move_history"]
     assert restored["board_state"] == played["board_state"]

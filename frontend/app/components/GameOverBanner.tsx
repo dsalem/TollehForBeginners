@@ -1,21 +1,5 @@
 "use client";
 
-/**
- * Game-over overlay shown when a player has borne off all 15 checkers.
- * Floats over the board (matches MistakeCard's visual style) so the user
- * sees a clear win/loss result + final pip + match score + per-player
- * performance rating, with options to review the match or return to setup.
- *
- * Match-end (when score reaches matchLength) gets the strongest emphasis
- * via the "match" tag; per-game wins inside an unfinished match show the
- * gentler "game" wording so the user knows there's more to play.
- *
- * Perf section: shows PR (millipoints / move) and a tier name for the
- * local player; in 2-player local / online the OPPONENT'S column appears
- * too so the players can compare. In vs-computer mode only the human's
- * column shows — the computer's PR isn't meaningful (it IS the engine).
- */
-
 import { useState, type ReactNode } from "react";
 import type { PlayerPerf } from "../lib/perfRating";
 import { tierClass } from "../lib/perfRating";
@@ -33,8 +17,7 @@ type Props = {
   pipBlack: number;
   perfWhite: PlayerPerf;
   perfBlack: PlayerPerf;
-  /** Hide the opponent's perf column (vs-computer mode). */
-  hideOpponentPerf?: boolean;
+  ratingNote?: ReactNode;
   onReview?: () => void;
   onDiceReport: () => void;
   diceStatus: DiceStatus;
@@ -54,7 +37,7 @@ export default function GameOverBanner({
   pipBlack,
   perfWhite,
   perfBlack,
-  hideOpponentPerf = false,
+  ratingNote,
   onReview,
   onDiceReport,
   diceStatus,
@@ -88,48 +71,24 @@ export default function GameOverBanner({
   // Perf columns: order so the local player is on the left.
   const myColor: PlayerColor = localPlayerColor ?? "WHITE";
   const oppColor: PlayerColor = myColor === "WHITE" ? "BLACK" : "WHITE";
-  const myPerf  = myColor  === "WHITE" ? perfWhite : perfBlack;
+  const myPerf = myColor === "WHITE" ? perfWhite : perfBlack;
   const oppPerf = oppColor === "WHITE" ? perfWhite : perfBlack;
+  const myName = difficulty ? "You" : localPlayerColor ? `You (${myColor})` : "White";
+  const oppName = difficulty ? "Computer" : localPlayerColor ? `Opponent (${oppColor})` : "Black";
 
   const [showHelp, setShowHelp] = useState(false);
 
-  const renderPerfColumn = (label: string, perf: PlayerPerf) => {
-    if (perf.movesAnalyzed === 0) {
-      return (
-        <div className="perf-column">
-          <div className="perf-column-label">{label}</div>
-          <div className="perf-column-empty">No analysed moves yet</div>
-        </div>
-      );
-    }
-    return (
-      <div className="perf-column">
-        <div className="perf-column-label">{label}</div>
-        <div className={`perf-tier ${tierClass(perf.tier)}`}>{perf.tier}</div>
-        <div className="perf-pr">
-          <span className="perf-pr-num">{perf.pr.toFixed(1)}</span>
-          <span className="perf-pr-unit">PR</span>
-        </div>
-        <div className="perf-mistakes">
-          <div>
-            <span className="perf-mistake-lbl">Small</span>
-            <span className="perf-mistake-num">{perf.small}</span>
-          </div>
-          <div>
-            <span className="perf-mistake-lbl">Medium</span>
-            <span className="perf-mistake-num">{perf.medium}</span>
-          </div>
-          <div>
-            <span className="perf-mistake-lbl">Blunder</span>
-            <span className="perf-mistake-num">{perf.blunders}</span>
-          </div>
-        </div>
-        <div className="perf-loss">
-          {perf.totalEquityLoss.toFixed(2)} eq lost · {perf.movesAnalyzed} {perf.movesAnalyzed === 1 ? "turn" : "turns"}
-        </div>
-      </div>
-    );
-  };
+  const perfRow = (
+    label: string,
+    value: (perf: PlayerPerf) => ReactNode,
+    unrated: ReactNode = "—",
+  ) => (
+    <tr>
+      <th scope="row">{label}</th>
+      <td>{myPerf.movesAnalyzed ? value(myPerf) : unrated}</td>
+      <td>{oppPerf.movesAnalyzed ? value(oppPerf) : unrated}</td>
+    </tr>
+  );
 
   return (
     <div className="game-over-banner" role="status" aria-live="polite">
@@ -151,13 +110,13 @@ export default function GameOverBanner({
         <div className="game-over-luck">{luck}</div>
         <div className="perf-section">
           <div className="perf-section-head">
-            <span className="perf-section-title">
-              {hideOpponentPerf ? "Your level of play" : "Level of play"}
-            </span>
+            <span className="perf-section-title">Level of play</span>
+            <small>Lower PR is better</small>
             <button
               type="button"
               className="perf-help-btn"
               aria-label="How is this calculated?"
+              aria-expanded={showHelp}
               title="How is this calculated?"
               onClick={() => setShowHelp((v) => !v)}
             >
@@ -166,22 +125,46 @@ export default function GameOverBanner({
           </div>
           {showHelp ? (
             <div className="perf-help">
-              PR is 1,000 times the average equity lost per analyzed turn.
+              Performance rating (PR) is 1,000 times the average equity lost per analyzed turn.
               For example, 0.20 lost over 20 turns gives 10 PR (Advanced).
-              Lower is better. The rating uses the unrounded value for this match.
+              Each level uses the unrounded PR for this match.
               <br />
               Up to 5 is World Class, then up to 8 Expert, up to 12 Advanced,
               up to 18 Intermediate and up to 25 Casual. Above 25 is Beginner.
-              {difficulty && <> You played the computer on {difficulty.toLowerCase()} difficulty.
-                Your rating comes from your moves.</>}
+              {difficulty && (
+                <>
+                  <br />
+                  You chose {difficulty[0] + difficulty.slice(1).toLowerCase()} difficulty.
+                  Both ratings reflect the moves each side played, so the computer can earn a different level.
+                </>
+              )}
             </div>
           ) : null}
-          <div className={`perf-grid ${hideOpponentPerf ? "perf-grid-single" : ""}`}>
-            {renderPerfColumn(hideOpponentPerf ? "You" : localPlayerColor ? `You (${myColor})` : "White", myPerf)}
-            {!hideOpponentPerf
-              ? renderPerfColumn(localPlayerColor ? `Opponent (${oppColor})` : "Black", oppPerf)
-              : null}
-          </div>
+          <table className="perf-table" aria-label="Level of play">
+            <thead>
+              <tr>
+                <th scope="col">Player</th>
+                <th scope="col">{myName}</th>
+                <th scope="col">{oppName}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {perfRow("PR", (perf) => <strong className="perf-pr-num">{perf.pr.toFixed(1)}</strong>)}
+              {perfRow("Level", (perf) => (
+                <span className={`perf-tier ${tierClass(perf.tier)}`}>{perf.tier}</span>
+              ), "Unrated")}
+            </tbody>
+            <tbody>
+              {perfRow("Turns rated", (perf) => perf.movesAnalyzed, 0)}
+              {perfRow("Equity lost", (perf) => perf.totalEquityLoss.toFixed(2))}
+            </tbody>
+            <tbody>
+              {perfRow("Slips", (perf) => perf.small)}
+              {perfRow("Errors", (perf) => perf.medium)}
+              {perfRow("Blunders", (perf) => perf.blunders)}
+            </tbody>
+          </table>
+          {ratingNote && <small>{ratingNote}</small>}
         </div>
 
         <button className="results-dice" data-status={diceStatus} onClick={onDiceReport}>

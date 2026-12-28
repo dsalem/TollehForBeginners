@@ -426,6 +426,7 @@ function extractLegalMoveHints(detail: unknown): string[] {
 // generous ceiling. An idle Railway Free service can also need time to
 // wake up on any request, including one made after a break mid-game.
 const ANALYSIS_BLOCKING_PATTERNS: RegExp[] = [
+  /\/games\/[^/]+\/computer-review$/,
   /\/games\/[^/]+\/match-luck$/,
   /\/games\/[^/]+\/move$/,
   /\/games\/[^/]+\/computer\/step$/,
@@ -520,6 +521,36 @@ export default function Home() {
       });
     return () => { cancelled = true; };
   }, [completedId, luckRetry]);
+  // New games already carry these grades. Older saves can be missing some
+  // or all of them. Recover only the missing turns without blocking results.
+  const missingGradesId =
+    game?.winner && game.mode === "VS_COMPUTER" &&
+    game.move_history.some((turn) => turn.player === "BLACK" && !turn.analysis_result)
+      ? game.game_id : null;
+  const [gradeStatus, setGradeStatus] = useState<"loading" | "partial" | "failed">("loading");
+  const [gradeRetry, setGradeRetry] = useState(0);
+  useEffect(() => {
+    if (!missingGradesId) return;
+    let cancelled = false;
+    setGradeStatus("loading");
+    void apiRequest<Record<number, PostMoveAnalysisResponse>>(`/games/${missingGradesId}/computer-review`)
+      .then((reviews) => {
+        if (cancelled) return;
+        setGame((current) => current?.game_id === missingGradesId ? {
+          ...current,
+          move_history: current.move_history.map((turn, index) =>
+            turn.player === "BLACK" && !turn.analysis_result && reviews[index]
+              ? { ...turn, analysis_result: reviews[index] }
+              : turn
+          ),
+        } : current);
+        setGradeStatus("partial");
+      })
+      .catch(() => {
+        if (!cancelled) setGradeStatus("failed");
+      });
+    return () => { cancelled = true; };
+  }, [missingGradesId, gradeRetry]);
   const [selectedSource, setSelectedSource] = useState<SourceSelection | null>(null);
   // Validate rapid taps against the complete draft while drawing the queue
   // one checker at a time. Drags already moved on screen with the pointer.
@@ -791,6 +822,7 @@ export default function Home() {
     if (!game?.move_history) return [];
     const entries: MistakeHistoryEntry[] = [];
     game.move_history.forEach((entry, index) => {
+      if (game.mode === "VS_COMPUTER" && entry.player === "BLACK") return;
       const analysis = entry.analysis_result;
       if (!analysis || analysis.classification === "GOOD") return;
       entries.push({
@@ -803,7 +835,7 @@ export default function Home() {
       });
     });
     return entries.reverse();
-  }, [game?.move_history]);
+  }, [game?.mode, game?.move_history]);
 
   const reviewMistakes = useMemo(
     () => mistakeHistoryEntries
@@ -2338,10 +2370,12 @@ export default function Home() {
                         pipBlack={pipCounts?.black ?? 0}
                         perfWhite={perf.white}
                         perfBlack={perf.black}
-                        // Computer's PR isn't meaningful (it IS the engine), so
-                        // hide its column in vs-computer mode.
-                        hideOpponentPerf={game.mode === "VS_COMPUTER"}
-                        difficulty={game.computer_difficulty}
+                        difficulty={game.mode === "VS_COMPUTER" ? game.computer_difficulty ?? "BEGINNER" : null}
+                        ratingNote={missingGradesId && (
+                          gradeStatus === "loading" ? "Analyzing earlier computer turns…" :
+                          gradeStatus === "partial" ? "Older turns without a saved match score are excluded." :
+                          <>Some computer turns are missing. <button onClick={() => setGradeRetry((n) => n + 1)}>Retry</button></>
+                        )}
                         luck={
                           <MatchLuck
                             analysis={luck}

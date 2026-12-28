@@ -1,4 +1,5 @@
 from collections.abc import Iterator
+from copy import deepcopy
 
 import pytest
 from fastapi.testclient import TestClient
@@ -245,6 +246,111 @@ def test_vs_computer_auto_plays_after_human_turn(monkeypatch) -> None:
     assert body["turn_history"][0]["player"] == "WHITE"
     assert body["turn_history"][1]["player"] == "BLACK"
     assert body["turn_history"][1]["dice_roll"] == {"die_1": 3, "die_2": 4}
+    assert body["post_move_analysis"] is None
+    assert body["move_history"][1]["analysis_result"]["your_move"] == body["turn_history"][1]
+
+
+def test_computer_pr_grades_actual_play_separately_from_move_selection(monkeypatch):
+    # Even Expert can disagree with the deeper reviewer. Give the computer
+    # its first choice, then have the reviewer prefer a different outcome.
+    monkeypatch.setattr(main_module, "SNAPSHOTS", None)
+    dice = iter([1, 3])
+    monkeypatch.setattr(main_module, "randint", lambda a, b: next(dice))
+    monkeypatch.setattr(main_module, "monotonic", lambda: now)
+    now = 1
+    path = "/games/" + client.post("/games", json={
+        "mode": "VS_COMPUTER", "computer_difficulty": "EXPERT",
+    }).json()["game_id"]
+    options = DummyEngine().rank_moves(BoardState.initial(), DiceRoll(3, 1), PlayerColor.BLACK)
+    chosen, other = options.candidates[:2]
+    chosen.evaluation.win_probability = 0.54
+    other.evaluation.win_probability = 0.46
+    pick = MoveAnalysisResult(chosen, [chosen, other])
+    monkeypatch.setattr(main_module.COMPUTER_RANKING_ENGINE, "rank_moves", lambda **kw: pick)
+    reviews = []
+
+    def grade(**kwargs):
+        reviews.append(kwargs)
+        assert kwargs["win_only"] and kwargs["player_color"] == PlayerColor.BLACK
+        played, best = deepcopy((chosen, other))
+        played.evaluation.win_probability = 0.47
+        best.evaluation.win_probability = 0.54
+        return MoveAnalysisResult(best, [best, played])
+
+    monkeypatch.setattr(main_module.ENGINE, "rank_moves", grade)
+    assert client.post(path + "/computer/step").json()["move_history"] == []
+    now += 1
+    played = client.post(path + "/computer/step").json()
+    result = played["move_history"][0]["analysis_result"]
+    assert len(reviews) == 1
+    assert reviews[0]["board_state_before_move"] == BoardState.initial()
+    assert result["your_move"] == played["last_computer_move"]
+    assert result["best_move"] != result["your_move"]
+    assert result["equity_loss"] == pytest.approx(0.14)
+    assert result["classification"] == "BLUNDER"
+    assert result["explanation"] is None
+    assert played["post_move_analysis"] is None
+    monkeypatch.setattr(main_module, "_choose_computer_cube_action", lambda game: "reject")
+    finished = client.post(path + "/cube/offer", json={"player": "WHITE"}).json()
+    assert finished["move_history"][0]["analysis_result"] == result
+    assert finished["post_game_review"]["blunders"] == 0
+    assert finished["post_game_review"]["worst_move"] is None
+    assert client.get(path + "/computer-review").json() == {}
+    assert len(reviews) == 1
+
+
+def test_computer_forced_pass_counts_like_a_human_pass(monkeypatch):
+    monkeypatch.setattr(main_module, "SNAPSHOTS", None)
+    game = GameState.new_game("pass", GameMode.VS_COMPUTER, PlayerColor.BLACK)
+    game.board_state = BoardState.empty()
+    game.board_state.bar_counts[PlayerColor.BLACK] = 1
+    game.board_state.points[:2] = [Point(PlayerColor.WHITE, 2), Point(PlayerColor.WHITE, 2)]
+    game.current_dice_roll = DiceRoll(1, 2)
+    main_module._progress_computer_turn(game)
+    game.computer_turn_ready_at = 0
+    main_module._progress_computer_turn(game)
+    entry = GAME_MOVE_HISTORY[game.game_id][0]
+    assert entry.move_played.moves == []
+    assert entry.analysis_result.classification == "GOOD"
+    assert entry.analysis_result.equity_loss == 0
+
+
+def test_old_computer_grades_use_original_score_cube_and_board(monkeypatch):
+    monkeypatch.setattr(main_module, "SNAPSHOTS", None)
+    path = "/games/" + client.post("/games", json={
+        "mode": "VS_COMPUTER", "match_length": 5,
+    }).json()["game_id"]
+    game = IN_MEMORY_GAMES[path.split("/")[-1]]
+    assert client.get(path + "/computer-review").status_code == 409
+    game.winner, game.score_white = PlayerColor.WHITE, 5
+    game.board_state = BoardState.empty()
+    before = BoardState.initial()
+    play = before.generate_legal_turn_moves(PlayerColor.BLACK, DiceRoll(6, 2))[0]
+    for context in [(3, 1, 2), None]:
+        game.turn_history.append(play)
+        main_module._record_turn_history_entry(
+            game=game, player=play.player, dice_roll=play.dice_roll, move_played=play,
+            board_before=before, board_after=game.board_state, analysis_result=None,
+            match_context=context,
+        )
+    seen = []
+    original = main_module._grade_play
+
+    def check_context(position, move):
+        seen.append((position.score_white, position.score_black, position.cube_value))
+        assert position.board_state == before
+        return original(position, move)
+
+    monkeypatch.setattr(main_module, "_grade_play", check_context)
+    monkeypatch.setattr(main_module, "ENGINE", DummyEngine())
+    response = client.get(path + "/computer-review")
+    assert response.status_code == 200
+    assert list(response.json()) == ["0"]
+    assert seen == [(4, 2, 2)]
+    assert response.json()["0"]["your_move"] == main_module._serialize_turn_move(play).model_dump(mode="json")
+    assert game.score_white == 5 and game.winner == PlayerColor.WHITE
+    assert client.get(path + "/computer-review").json() == response.json()
+    assert len(seen) == 1
 
 
 def test_roll_endpoint_rejects_manual_roll_on_computer_turn() -> None:

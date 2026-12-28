@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import logging
 import os
 import subprocess
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import Enum
@@ -102,7 +104,7 @@ ENGINE = GnuBgEngine(
 )
 # Computer player keeps its existing 1-ply search — bumping this affects
 # every move it makes and would noticeably slow gameplay. Analysis is
-# decoupled and only runs on demand (post-move card + HINT button).
+# decoupled so both sides are graded with the same deeper search.
 COMPUTER_RANKING_ENGINE = create_default_engine(n_plies=1)
 # Weights run from best to worst. Truncate them for shorter lists so
 # Intermediate still favors first place less than Advanced with two plays.
@@ -528,6 +530,7 @@ def _compute_post_game_review(game: GameState) -> PostGameReviewResponse | None:
         (index, entry)
         for index, entry in enumerate(history)
         if entry.analysis_result is not None
+        and not (game.mode == GameMode.VS_COMPUTER and entry.player == COMPUTER_PLAYER)
     ]
 
     if not human_analyzed_entries:
@@ -1248,7 +1251,10 @@ def _build_post_move_analysis(
     classification = _classify_equity_loss(equity_loss)
 
     explanation: MoveExplanationResponse | None = None
-    if classification != MoveQualityClass.GOOD:
+    if classification != MoveQualityClass.GOOD and not (
+        game.mode == GameMode.VS_COMPUTER and player == COMPUTER_PLAYER
+    ):
+        # These coaching tips address the human player directly.
         explanation = _build_explanation(
             your_board=user_resulting_board,
             best_board=ranked.best_move.resulting_board,
@@ -1345,6 +1351,44 @@ def _thinking_delay_for_difficulty(difficulty: ComputerDifficulty) -> float:
     return 0.25 if difficulty == ComputerDifficulty.BEGINNER else 0.35
 
 
+# Start the deeper review while the dice are on screen. Futures belong to
+# this process only. A restored turn still has its chosen play and can be
+# graded on demand without rolling or choosing again.
+_review_workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="computer-review")
+_pending_reviews: dict[str, tuple[TurnMove, Future[PostMoveAnalysisResponse]]] = {}
+
+
+def _grade_play(game: GameState, play: TurnMove) -> PostMoveAnalysisResponse:
+    return _build_post_move_analysis(
+        board_state_before_move=game.board_state,
+        dice_roll=play.dice_roll,
+        player=play.player,
+        your_move=play,
+        game=game,
+    )
+
+
+def _prepare_computer_play(game: GameState) -> None:
+    _prepare_computer_pending_turn(game)
+    play = game.pending_computer_turn
+    if play is None or not play.moves:
+        return
+    before = replace(game, board_state=game.board_state.copy())
+    _pending_reviews[game.game_id] = (play, _review_workers.submit(_grade_play, before, play))
+
+
+def _computer_review(game: GameState, play: TurnMove) -> PostMoveAnalysisResponse | None:
+    pending = _pending_reviews.pop(game.game_id, None)
+    try:
+        if pending and pending[0] is play:
+            return pending[1].result()
+        return _grade_play(game, play)
+    except Exception:
+        # Never strand a committed roll or count a failed review as perfect.
+        logging.getLogger(__name__).exception("Could not grade computer turn")
+        return None
+
+
 def _progress_computer_turn(game: GameState) -> None:
     if game.mode != GameMode.VS_COMPUTER or game.winner is not None:
         return
@@ -1382,13 +1426,13 @@ def _advance_computer_phase(game: GameState) -> None:
             game.computer_turn_phase = ComputerTurnPhase.ROLLING
             game.current_dice_roll = DiceRoll(*_draw_pair(game))
             game.last_computer_roll = game.current_dice_roll
-            _prepare_computer_pending_turn(game)
+            _prepare_computer_play(game)
             game.computer_turn_ready_at = now + COMPUTER_ROLL_DISPLAY_SECONDS
             return
 
         # Opening roll already present for this turn: skip extra auto-roll.
         game.last_computer_roll = game.current_dice_roll
-        _prepare_computer_pending_turn(game)
+        _prepare_computer_play(game)
         difficulty = game.computer_difficulty or ComputerDifficulty.BEGINNER
         game.computer_turn_phase = ComputerTurnPhase.THINKING
         game.computer_turn_ready_at = now + _thinking_delay_for_difficulty(difficulty)
@@ -1419,9 +1463,11 @@ def _advance_computer_phase(game: GameState) -> None:
             die_1=game.current_dice_roll.die_1,
             die_2=game.current_dice_roll.die_2,
         )
+        review = _computer_review(game, chosen_turn)
         try:
             _apply_turn_and_advance(game, chosen_turn)
         except MoveValidationError:
+            game.board_state = board_before.copy()
             legal_turn_moves = game.board_state.generate_legal_turn_moves(
                 player=game.current_turn,
                 dice_roll=game.current_dice_roll,
@@ -1436,6 +1482,7 @@ def _advance_computer_phase(game: GameState) -> None:
                     moves=[],
                 )
             )
+            review = _computer_review(game, fallback_turn)
             _apply_turn_and_advance(game, fallback_turn)
             chosen_turn = fallback_turn
         _record_turn_history_entry(
@@ -1445,7 +1492,7 @@ def _advance_computer_phase(game: GameState) -> None:
             move_played=chosen_turn,
             board_before=board_before,
             board_after=game.board_state.copy(),
-            analysis_result=None,
+            analysis_result=review,
             match_context=context,
         )
         game.pending_computer_turn = None
@@ -1920,7 +1967,7 @@ async def step_computer_turn(game_id: str) -> GameStateResponse:
             game.current_dice_roll.die_2 if game.current_dice_roll else None,
             game.turn_number,
         )
-        _progress_computer_turn(game)
+        await run_in_threadpool(_progress_computer_turn, game)
         after = (
             game.current_turn,
             game.computer_turn_phase,
@@ -1935,6 +1982,32 @@ async def step_computer_turn(game_id: str) -> GameStateResponse:
     response = _serialize_game_state(game)
     await BROADCASTS.broadcast_game_state(game)
     return response
+
+
+@app.get("/games/{game_id}/computer-review", response_model=dict[int, PostMoveAnalysisResponse])
+@lru_cache(maxsize=32)
+def missing_computer_reviews(game_id: str) -> dict[int, PostMoveAnalysisResponse]:
+    """Recover ungraded computer plays in completed matches saved before PR."""
+    game = _get_game_or_404(game_id)
+    history = GAME_MOVE_HISTORY.get(game_id, [])
+    if game.mode != GameMode.VS_COMPUTER or not game.winner or len(history) != len(game.turn_history):
+        raise HTTPException(409, "A completed match against the computer is required.")
+    reviews = {}
+    for index, entry in enumerate(history):
+        if entry.player != COMPUTER_PLAYER or entry.analysis_result is not None:
+            continue
+        # In a one-point match, ordinary wins always decide the match.
+        # In longer matches, never grade old plays using the final score.
+        if entry.match_context is None and game.match_length > 1:
+            continue
+        black_need, white_need, cube = entry.match_context or (1, 1, 1)
+        before = replace(
+            game, board_state=entry.board_before, current_turn=entry.player,
+            current_dice_roll=entry.dice_roll, winner=None, cube_value=cube,
+            score_black=game.match_length - black_need, score_white=game.match_length - white_need,
+        )
+        reviews[index] = _grade_play(before, entry.move_played)
+    return reviews
 
 
 @lru_cache(maxsize=128)

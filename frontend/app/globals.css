@@ -731,6 +731,7 @@ legend span {
 
 /* ── Performance / level-of-play summary ────────────────────────────────── */
 .perf-section {
+  container-type: inline-size;
   margin: 14px 0 16px;
   padding: 12px 4px 0;
   border-top: 1px solid rgba(28, 18, 7, 0.15);
@@ -738,14 +739,18 @@ legend span {
 .perf-section-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 6px;
   margin-bottom: 10px;
+}
+.perf-section-head small {
+  font-size: 11px;
+  margin-left: auto;
 }
 .perf-section-title {
   font-size: 11px;
   letter-spacing: 0.14em;
   text-transform: uppercase;
-  color: #8a6a30;
+  color: #75541e;
   font-weight: 700;
 }
 .perf-help-btn {
@@ -767,6 +772,7 @@ legend span {
 }
 .perf-help {
   background: rgba(28, 18, 7, 0.06);
+  text-align: left;
   padding: 8px 10px;
   border-radius: 7px;
   font-size: 11.5px;
@@ -774,145 +780,98 @@ legend span {
   color: #5b4628;
   margin-bottom: 10px;
 }
-.perf-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-}
-.perf-grid-single {
-  grid-template-columns: 1fr;
-}
-.perf-column {
-  background: rgba(28, 18, 7, 0.06);
+.perf-table {
+  width: 100%;
+  table-layout: fixed;
+  border-spacing: 0;
   border-radius: 8px;
-  padding: 10px;
+  background: rgba(28, 18, 7, 0.05);
+  font-size: 13px;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+.perf-table th,
+.perf-table td {
+  padding: 3px 2px;
+  overflow-wrap: anywhere;
+}
+.perf-table th {
+  font-size: 12px;
+  font-weight: 600;
+  color: #5b4628;
+}
+.perf-table th:first-child {
+  width: 31%;
+  padding-left: 9px;
   text-align: left;
 }
-.perf-column-label {
-  font-size: 10px;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: #8a6a30;
+.perf-table thead th {
+  padding-block: 5px;
   font-weight: 700;
-  margin-bottom: 6px;
 }
-.perf-column-empty {
-  font-size: 12px;
-  color: #5b4628;
-  font-style: italic;
+.perf-table tbody + tbody tr:first-child > * {
+  border-top: 1px solid rgba(28, 18, 7, 0.14);
+}
+.perf-table tbody:last-child tr:last-child > * {
+  padding-bottom: 6px;
+}
+.perf-pr-num {
+  font-size: 20px;
 }
 .perf-tier {
-  font-family: "EB Garamond", Georgia, serif;
-  font-size: 22px;
-  font-weight: 700;
-  letter-spacing: 0.01em;
-  margin-bottom: 4px;
+  font: 700 clamp(12px, 5cqi, 18px)/1.15 "EB Garamond", Georgia, serif;
 }
-/* Tier colour ramp: gold/green for top tiers down to muted red/grey at the
-   bottom. Designed to be understated — small visual reward for progress. */
+/* Keep the longest level on one line and both ratings the same size. */
+.perf-table:has(.perf-tier-intermediate) .perf-tier {
+  font-size: clamp(10.5px, 4.2cqi, 16px);
+}
 .perf-tier-world-class {
-  color: #2f7a3a;
+  color: #205c32;
 }
 .perf-tier-expert {
-  color: #4a8b3e;
+  color: #366631;
 }
 .perf-tier-advanced {
-  color: #b18a2a;
+  color: #815a0c;
 }
 .perf-tier-intermediate {
-  color: #b46b1f;
+  color: #8c4a0e;
 }
 .perf-tier-casual {
   color: #8e4a36;
 }
 .perf-tier-beginner {
-  color: #786a5b;
+  color: #65584b;
 }
 
-.perf-pr {
-  display: flex;
-  align-items: baseline;
-  gap: 4px;
-  margin-bottom: 8px;
-}
-.perf-pr-num {
-  font-size: 20px;
-  font-weight: 700;
-  color: #1c1207;
-}
-.perf-pr-unit {
-  font-size: 10.5px;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: #8a6a30;
-  font-weight: 600;
-}
-.perf-mistakes {
-  display: grid;
-  grid-template-columns: 1fr 1fr 1fr;
-  gap: 4px;
-  margin-bottom: 6px;
-}
-.perf-mistakes > div {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  background: rgba(28, 18, 7, 0.05);
-  padding: 4px 0;
-  border-radius: 5px;
-}
-.perf-mistake-lbl {
-  font-size: 9px;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: #8a6a30;
-  font-weight: 600;
-}
-.perf-mistake-num {
-  font-size: 14px;
-  color: #1c1207;
-  font-weight: 700;
-}
-.perf-loss {
-  font-size: 10px;
-  color: #8a6a30;
-  font-style: italic;
-}
-
-/* Phone-landscape compaction so the card still fits on a 390-px-tall iPhone. */
-@media (orientation: landscape) and (max-height: 500px) {
-  .perf-section {
-    margin: 8px 0 10px;
-    padding-top: 8px;
+@media (max-height: 520px), (max-width: 420px) {
+  .perf-table {
+    font-size: 12px;
+  }
+  .perf-table th {
+    font-size: 11px;
+  }
+  .perf-table th:first-child {
+    padding-left: 6px;
+  }
+  .perf-table th,
+  .perf-table td {
+    padding-block: 2px;
   }
   .perf-section-title {
     font-size: 10px;
   }
-  .perf-help {
-    font-size: 10px;
-    padding: 5px 7px;
+}
+@media (min-width: 595px) and (max-height: 440px) {
+  .perf-table th,
+  .perf-table td {
+    padding-block: 1px;
   }
-  .perf-grid {
-    gap: 6px;
-  }
-  .perf-column {
-    padding: 6px 7px;
-  }
-  .perf-tier {
-    font-size: 16px;
-    margin-bottom: 2px;
+  .perf-table tbody:last-child tr:last-child > * {
+    padding-bottom: 3px;
   }
   .perf-pr-num {
     font-size: 16px;
-  }
-  .perf-pr-unit {
-    font-size: 9px;
-  }
-  .perf-mistake-num {
-    font-size: 12px;
-  }
-  .perf-loss {
-    font-size: 9px;
   }
 }
 
@@ -1776,13 +1735,6 @@ legend span {
     grid-column: 2;
     align-self: end;
   }
-  .game-over-card .perf-column {
-    min-width: 0;
-  }
-  .game-over-card .perf-mistake-lbl {
-    letter-spacing: 0;
-    font-size: clamp(7px, 1vw, 9px);
-  }
 }
 @media (max-width: 689px) and (min-height: 521px), (max-width: 594px) {
   .game-over-card { padding: 14px; }
@@ -1790,9 +1742,6 @@ legend span {
   .game-over-card .perf-section-head { margin-bottom: 4px; }
   .game-over-stats { margin-bottom: 10px; }
   .game-over-headline { margin-bottom: 10px; font-size: 26px; }
-  .game-over-card .perf-mistake-lbl { font-size: 8px; letter-spacing: 0; }
-  .game-over-card .perf-column { padding: 7px; min-width: 0; }
-  .game-over-card .perf-tier { font-size: 18px; }
 }
 @media (min-width: 595px) and (max-height: 520px) {
   .game-over-card { padding: 10px 14px; column-gap: 12px; }

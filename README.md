@@ -33,7 +33,7 @@ For each position the server compares the best achievable win chance on the actu
 
 GNU Backgammon uses the score and cube from the start of each turn and estimates match chances with the cube held fixed. Earlier saved matches without those values, and installations using the basic evaluator, show game win chances instead. The comparison excludes cube decisions. Totals can exceed 100 and may differ from the deeper move review. They estimate which factor mattered more, without establishing what would have happened with different rolls.
 
-**Level of play** is a separate rating for the match. PR equals 1,000 times average equity lost per analyzed turn. Lower is better. Advanced requires more than 8 and at most 12. Beginner means more than 25.
+**Level of play** shows your performance rating (PR) next to the computer’s. Both use the same move analysis. Each PR equals 1,000 times the average equity lost per analyzed turn. Lower is better. Advanced requires more than 8 and at most 12. Beginner means more than 25. The computer can earn a different level from the difficulty you selected. **Review mistakes** focuses on your own moves. Use **All turns** to compare the computer’s play with the recommended move.
 
 Choose **Dice report** by the score or **Dice** on the board rail, including in full screen. The report counts each regular roll once, even on forced passes. It shows doubles, the average sum of the two dice and counts of each face. Opening rolls appear in the log separately because each side contributes one die and ties are rerolled. Expect variation in short matches.
 
