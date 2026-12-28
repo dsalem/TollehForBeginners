@@ -96,7 +96,7 @@ export default function MatchLuck({
           "Both sides lost the same amount on moves."
         )}{" "}
         {analysis.drops > 0 ? (
-          "A declined double ended a game. Cube decisions are excluded."
+          "A pass ended a game. See Cube review for the doubling decisions."
         ) : factor === "unclear" ? (
           "These estimates alone don’t explain the result."
         ) : factor === "equal" ? (

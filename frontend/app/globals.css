@@ -822,6 +822,30 @@ button.cube-reopen:enabled:hover {
   text-align: center;
   font-family: "Inter", system-ui, sans-serif;
 }
+.cube-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  width: 100%;
+  background: #fffbf0;
+  border: 1px solid #d5bd90;
+  border-radius: 10px;
+  margin-bottom: 12px;
+  color: #183d36;
+  font-size: 14px;
+  padding: 10px 12px;
+}
+.cube-summary small {
+  display: block;
+  margin-top: 2px;
+  font-size: 13px;
+}
+.cube-summary strong {
+  white-space: nowrap;
+  color: var(--green);
+}
 .game-over-headline-win {
   border-top-color: #3c8a4a;
 }
@@ -1068,6 +1092,125 @@ button.cube-reopen:enabled:hover {
     padding: 7px 10px;
     font-size: 13px;
   }
+}
+
+/* Cube decisions use a pre-roll board, with no dice or checker controls. */
+.table:has(.cube-review) .turn {
+  display: none;
+}
+.board-shell:has(.cube-review) {
+  display: grid;
+  grid-column: 1 / -1;
+  justify-items: center;
+  align-content: center;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, auto);
+}
+.board-shell:has(.cube-review) .pixi-board-shell {
+  grid-column: 1;
+  aspect-ratio: 16 / 9;
+  width: min(100%, 95dvh);
+  height: auto;
+}
+.cube-review {
+  width: 100%;
+  max-width: 620px;
+  min-height: 0;
+  padding: 16px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-top: 4px solid #c59952;
+}
+.cube-review-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 15px;
+  margin-bottom: 10px;
+}
+.cube-review-head button {
+  color: white;
+  background: var(--green);
+  min-height: 38px;
+  padding: 6px 12px;
+}
+.cube-review .cube-review-head button:enabled:hover {
+  background: #104839;
+}
+.cube-review .turn-picker select {
+  max-width: none;
+  flex: 1;
+}
+.cube-verdict {
+  display: grid;
+  gap: 9px;
+  text-align: left;
+  margin-top: 18px;
+  font-variant-numeric: tabular-nums;
+}
+.cube-verdict > span {
+  font-weight: 650;
+  color: #785027;
+  font-size: 13px;
+}
+.cube-verdict h2 {
+  color: var(--green);
+}
+.cube-verdict[data-verdict="error"] h2,
+.cube-verdict small b {
+  color: #9e3523;
+}
+.cube-verdict p {
+  color: #343c34;
+  line-height: 1.38;
+}
+.cube-comparison {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.cube-comparison > div {
+  display: grid;
+  gap: 3px;
+  padding: 9px;
+  border: 1px solid #dccdb6;
+  border-radius: 10px;
+  background: #fffaf1;
+  font-size: 15px;
+}
+.cube-comparison [data-best="true"] {
+  border-color: #76a798;
+  background: #e0efe5;
+  color: #0d493c;
+}
+.cube-comparison strong {
+  font-size: 19px;
+}
+@media (min-width: 960px), (orientation: landscape) and (min-width: 560px) {
+  .board-shell:has(.cube-review) {
+    width: 100%;
+    grid-template-columns: minmax(0, 1fr) clamp(290px, 34%, 390px);
+    grid-template-rows: auto;
+    align-items: center;
+  }
+  .board-shell:has(.cube-review) .pixi-board-shell {
+    width: min(100%, 177.77dvh);
+  }
+  .cube-review {
+    max-height: 100dvh;
+  }
+}
+@media (max-height: 520px), (max-width: 360px) {
+  .cube-review { padding: 10px; border-radius: 10px; }
+  .cube-review-head { margin-bottom: 6px; }
+  .cube-verdict { margin-top: 9px; gap: 6px; }
+  .cube-verdict h2 { font-size: 22px; }
+  .cube-comparison > div { padding: 6px; font-size: 14px; }
+  .cube-verdict small, .cube-verdict > span { font-size: 12px; }
+  .cube-verdict p { font-size: 13px; }
+  .cube-review .turn-picker select { font-size: 13px; }
 }
 
 /* Keep Skip review outside the scrolling details in fullscreen and short landscapes. */

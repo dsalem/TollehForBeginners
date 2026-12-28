@@ -22,6 +22,14 @@ In a match to 3, 5, 7 or 9 points, the board rail shows the current stake and wh
 
 The computer can double, redouble, take or pass. It evaluates the board, score and current stake before rolling. All levels use the same cube evaluator. If GNU Backgammon is unavailable, the game uses a simpler estimate of the chance of winning the match.
 
+### Reviewing cube decisions
+
+After a match to 3 or more, choose **Review** next to **Cube decisions**. The board shows the original position, score and cube before the roll. The arrows step through offers, takes, passes and missed doubles, starting at the first error. The list also includes routine rolls and the other player's decisions. A pass ends the game without a checker move, so it is listed by game number.
+
+Each percentage is the estimated chance of winning the match for the player deciding. The engine compares rolling with doubling against the opponent's best response, then grades the actual take or pass separately. Near ties count as either choice working. The basic evaluator gives recommendations without percentages. Cube decisions are separate from checker PR and dice luck.
+
+The game records only legal opportunities. Opening rolls, the Crawford game and turns when a player cannot double are skipped. Matches started before cube history was saved may have only a partial review.
+
 ## Computer difficulty
 
 The computer ranks complete legal plays after rolling. Different move orders that leave the same board count as one play. Every level uses the same dice and engine ranking.

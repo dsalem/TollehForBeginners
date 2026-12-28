@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
-from typing import Optional
+from typing import Literal, Optional
 
 from ..dice import DiceSequence
 
@@ -514,6 +514,21 @@ class TurnMove:
     moves: list[SingleCheckerMove] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class CubeDecision:
+    """A legal pre-roll choice. A pass ends a game without a checker turn."""
+
+    player: PlayerColor
+    turn_index: int
+    game_number: int
+    board_before: BoardState
+    score_white: int
+    score_black: int
+    cube_value: int
+    cube_owner: PlayerColor | None
+    response: Literal["take", "pass"] | None  # None means the player rolled instead.
+
+
 @dataclass
 class GameState:
     game_id: str
@@ -540,6 +555,8 @@ class GameState:
     opening_turns: list[int] = field(default_factory=lambda: [0])
     is_crawford: bool = False
     crawford_used: bool = False
+    cube_history: list[CubeDecision] = field(default_factory=list)
+    cube_history_complete: bool = True
 
     def __post_init__(self) -> None:
         if self.turn_number < 1:
@@ -588,6 +605,24 @@ class GameState:
         if score + self.cube_value >= self.match_length:
             return "A win at this cube value already wins you the match."
         return None
+
+    def record_cube_decision(self, response: Literal["take", "pass"] | None = None) -> None:
+        # Check the position as it was before the offer, including on legacy saves.
+        before = replace(self, cube_offered_by=None) if response else self
+        player = self.cube_offered_by or self.current_turn
+        if before.cube_block_reason(player) is not None:
+            return
+        self.cube_history.append(CubeDecision(
+            player=player,
+            turn_index=len(self.turn_history),
+            game_number=len(self.opening_turns),
+            board_before=self.board_state.copy(),
+            score_white=self.score_white,
+            score_black=self.score_black,
+            cube_value=self.cube_value,
+            cube_owner=self.cube_owner,
+            response=response,
+        ))
 
     @classmethod
     def new_game(

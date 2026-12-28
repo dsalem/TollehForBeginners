@@ -24,6 +24,7 @@ type Props = {
   mistakeCount: number;
   onContinue: () => void;
   luck: ReactNode;
+  cubeReview?: ReactNode;
   difficulty?: string | null;
 };
 
@@ -44,6 +45,7 @@ export default function GameOverBanner({
   mistakeCount,
   onContinue,
   luck,
+  cubeReview,
   difficulty,
 }: Props) {
   const youWon = localPlayerColor !== null && winner === localPlayerColor;
@@ -107,7 +109,10 @@ export default function GameOverBanner({
           </div>
         </div>
 
-        <div className="game-over-luck">{luck}</div>
+        <div className="game-over-luck">
+          {cubeReview}
+          {luck}
+        </div>
         <div className="perf-section">
           <div className="perf-section-head">
             <span className="perf-section-title">Level of play</span>
@@ -128,6 +133,7 @@ export default function GameOverBanner({
               Performance rating (PR) is 1,000 times the average equity lost per analyzed turn.
               For example, 0.20 lost over 20 turns gives 10 PR (Advanced).
               Each level uses the unrounded PR for this match.
+              {matchLength > 1 && " Cube decisions are reviewed separately from checker PR."}
               <br />
               Up to 5 is World Class, then up to 8 Expert, up to 12 Advanced,
               up to 18 Intermediate and up to 25 Casual. Above 25 is Beginner.

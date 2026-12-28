@@ -11,7 +11,9 @@ import StartGameOverlay from "./components/StartGameOverlay";
 import MistakeCard from "./components/MistakeCard";
 import GameOverBanner from "./components/GameOverBanner";
 import TurnActionButton from "./components/TurnActionButton";
-import DoublingCube from "./components/DoublingCube";
+import DoublingCube, { CubeRail } from "./components/DoublingCube";
+import { CubeReviewButton, CubeReviewPanel, useCubeReview } from "./components/CubeReview";
+import { cubeLabel } from "./lib/cubeReview";
 import DiceReport from "./components/DiceReport";
 import LuckAnalysis from "./components/LuckAnalysis";
 import MatchLuck from "./components/MatchLuck";
@@ -431,6 +433,7 @@ function extractLegalMoveHints(detail: unknown): string[] {
 // wake up on any request, including one made after a break mid-game.
 const ANALYSIS_BLOCKING_PATTERNS: RegExp[] = [
   /\/games\/[^/]+\/computer-review$/,
+  /\/games\/[^/]+\/cube-review$/,
   /\/games\/[^/]+\/match-luck$/,
   /\/games\/[^/]+\/move$/,
   /\/games\/[^/]+\/computer\/step$/,
@@ -513,6 +516,7 @@ export default function Home() {
   const [luck, setLuck] = useState<LuckSummary | "failed" | null>(null);
   const [luckRetry, setLuckRetry] = useState(0);
   const completedId = game?.winner ? game.game_id : null;
+  const cubeReview = useCubeReview(game && game.match_length > 1 ? completedId : null, apiRequest);
   useEffect(() => {
     setLuck(null);
     if (!completedId) return;
@@ -673,6 +677,7 @@ export default function Home() {
   // one. Forced turns, replays and a fresh tap start at normal speed.
   const fastForward = !historyFlight && draftFlights.some((move) => move.queuedByTap);
   const watching = remote && !!historyFlight;
+  const cubeDecision = watching ? null : cubeReview.current;
   // Inspect a snapshot without replacing the final game or unlocking a turn.
   const reviewedEntry =
     game?.winner && reviewScope && !watching && selectedHistoryIndex !== null
@@ -681,12 +686,12 @@ export default function Home() {
   const reviewTurnNumber =
     reviewedEntry && selectedHistoryIndex !== null ? selectedHistoryIndex + 1 : undefined;
   useEffect(() => {
-    if (!reviewedEntry) return;
+    if (!reviewedEntry && !cubeDecision) return;
     const shell = document.querySelector(".board-shell");
     if (!shell?.classList.contains("board-shell-fullscreen")) {
       shell?.scrollIntoView({ block: "start" });
     }
-  }, [reviewedEntry]);
+  }, [reviewedEntry, cubeDecision]);
   const finishPlayback = () => {
     if (remote) setWatched(turnId);
     setReplay(null);
@@ -708,7 +713,7 @@ export default function Home() {
     [game, pendingMoves],
   );
   const interactionBoard = draftSteps.at(-1)?.after ?? game?.board_state ?? null;
-  const restingBoard = reviewedEntry?.board_before ?? interactionBoard;
+  const restingBoard = cubeDecision?.board_before ?? reviewedEntry?.board_before ?? interactionBoard;
   const pipCounts = useMemo(() => {
     // Count the moving checker at its source until it actually lands.
     const visible = flight?.reverse ? flight.after : (flight?.before ?? restingBoard);
@@ -845,12 +850,21 @@ export default function Home() {
     if (!game?.winner || watching) return;
     const turn = game.move_history[index];
     if (!turn) return;
+    cubeReview.select(null);
     setReplay(null);
     setReviewScope(scope);
     setSelectedHistoryIndex(index);
     setPostMoveFeedback(turn.analysis_result);
     setMistakeCardDismissed(false);
     setArrowsVisible(true);
+  };
+
+  const reviewCube = (index: number) => {
+    if (!game?.winner || watching || !cubeReview.decisions[index]) return;
+    setReplay(null);
+    setReviewScope(null);
+    setPostMoveFeedback(null);
+    cubeReview.select(index);
   };
 
   const handleSelectMistake = (index: number) => {
@@ -968,8 +982,8 @@ export default function Home() {
     () =>
       adaptBoardForRenderer({
         board: flight?.lifted ?? restingBoard,
-        dice: playingTurn?.dice_roll ?? reviewedEntry?.dice_roll ?? displayedDice,
-        activeDie: reviewedEntry ? null : activeDieValue,
+        dice: cubeDecision ? null : playingTurn?.dice_roll ?? reviewedEntry?.dice_roll ?? displayedDice,
+        activeDie: reviewedEntry || cubeDecision ? null : activeDieValue,
         allowedSourcePoints,
         allowedNextMoves,
         selectedSource,
@@ -978,6 +992,7 @@ export default function Home() {
       }),
     [
       restingBoard,
+      cubeDecision,
       reviewedEntry,
       flight,
       playingTurn,
@@ -2013,7 +2028,7 @@ export default function Home() {
   useEffect(() => {
     if (!canOfferDouble && !isBusy) setConfirmingDouble(false);
   }, [canOfferDouble, isBusy]);
-  const activePlayer = watching ? entry!.player : (reviewedEntry?.player ?? game?.current_turn);
+  const activePlayer = watching ? entry!.player : (cubeDecision?.player ?? reviewedEntry?.player ?? game?.current_turn);
   useEffect(() => {
     if (!canRoll) return;
     const rollOnSpace = (event: KeyboardEvent) => {
@@ -2059,6 +2074,7 @@ export default function Home() {
     setError(null);
   };
   const closeReview = () => {
+    cubeReview.select(null);
     if (reviewScope) {
       setReviewScope(null);
       setPostMoveFeedback(null);
@@ -2086,6 +2102,10 @@ export default function Home() {
     if (isOnlineGame) return color === onlinePlayerColor ? "You" : "Opponent";
     return color === "WHITE" ? "White" : "Black";
   };
+  const reviewPlayer = game?.mode === "VS_COMPUTER" ? "WHITE" : isOnlineGame ? onlinePlayerColor : null;
+  const cubeReviewButton = game?.winner && game.match_length > 1 ? (
+    <CubeReviewButton review={cubeReview} player={reviewPlayer} open={reviewCube} />
+  ) : null;
   const renderLuck = (index: number, label?: ReactNode) => {
     const turn = game?.move_history[index];
     if (!game || !turn) return null;
@@ -2158,6 +2178,10 @@ export default function Home() {
           the cube is locked for one game. You can’t double if a single win already wins you the match.
         </p>
         <p>
+          <b>Review the cube.</b> After a match, choose Cube decisions to see missed doubles,
+          takes and passes on the board before the roll. Use the list to see every opportunity.
+        </p>
+        <p>
           <b>Check the dice.</b> Open the Dice report to compare rolls. Select a completed turn
           to see its odds. After the match, your device checks the rolls against the starting
           commitment. Choose Luck while reviewing a position for the same odds.
@@ -2193,12 +2217,14 @@ export default function Home() {
             {(["WHITE", "BLACK"] as const).map((color) => (
               <div key={color} className={activePlayer === color ? "on-turn" : ""}>
                 <i className={color} />
-                {playerName(color)} {!reviewedEntry && <b>{game.score[color]}</b>}
+                {playerName(color)} {!reviewedEntry && <b>{(cubeDecision ?? game).score[color]}</b>}
                 <small>{color === "WHITE" ? pipCounts?.white : pipCounts?.black} pips</small>
               </div>
             ))}
             <span>
-              {reviewedEntry ? (
+              {cubeDecision ? (
+                <>Game {cubeDecision.game_number} · Cube ×{cubeDecision.cube_value} · Before the roll</>
+              ) : reviewedEntry ? (
                 <>Before turn {reviewTurnNumber} · {playerName(reviewedEntry.player)}</>
               ) : (
                 <>
@@ -2240,7 +2266,9 @@ export default function Home() {
                 canRoll={canRoll}
                 canSubmit={canSubmit}
                 canUndo={canUndo}
-                cube={game.match_length > 1 && !reviewedEntry && !game.winner && (
+                cube={cubeDecision ? (
+                  <CubeRail value={cubeDecision.cube_value} owner={cubeDecision.cube_owner && playerName(cubeDecision.cube_owner)} />
+                ) : game.match_length > 1 && !reviewedEntry && !game.winner && (
                   <DoublingCube
                     key={game.game_id}
                     game={game}
@@ -2262,7 +2290,7 @@ export default function Home() {
                     ? (postMoveFeedback?.best_move ?? null)
                     : hint
                 }
-                arrowsVisible={arrowsVisible && !(reviewedEntry && replay)}
+                arrowsVisible={!cubeDecision && arrowsVisible && !(reviewedEntry && replay)}
                 flight={flight}
                 fastForward={fastForward}
                 onLand={landChecker}
@@ -2281,14 +2309,15 @@ export default function Home() {
                   game.current_dice_roll.die_1 !== game.current_dice_roll.die_2,
                 )}
                 reviewTurnNumber={reviewTurnNumber}
-                scoreWhite={game.score.WHITE}
-                scoreBlack={game.score.BLACK}
+                reviewGameNumber={cubeDecision?.game_number}
+                scoreWhite={(cubeDecision ?? game).score.WHITE}
+                scoreBlack={(cubeDecision ?? game).score.BLACK}
                 matchLength={game?.match_length}
                 joinCode={
                   game?.mode === "ONLINE_MULTIPLAYER" && onlineLobbyCode ? onlineLobbyCode : null
                 }
                 draggableMoves={canAct && legalReady && !isDraftComplete ? allowedNextMoves : null}
-                mover={reviewedEntry?.player ?? game.current_turn}
+                mover={cubeDecision?.player ?? reviewedEntry?.player ?? game.current_turn}
                 onDropMove={(move) => playStep(move, true)}
                 onPointClick={(pointNumber) => {
                   if (!canTap || !legalReady || isDraftComplete) return;
@@ -2324,14 +2353,20 @@ export default function Home() {
                     return;
                   }
                   if (action === "menu") {
-                    if (reviewedEntry) closeReview();
+                    if (reviewedEntry || cubeDecision) closeReview();
                     else leave();
                   }
                   if (action === "hint" && canHint)
                     analysis ? setAnalysis(null) : void handleAnalyzePosition();
                 }}
               />
-              {reviewedEntry || (postMoveFeedback && !mistakeCardDismissed && !game.winner) ? (
+              {cubeDecision ? (
+                <CubeReviewPanel
+                  review={cubeReview} player={reviewPlayer} name={playerName}
+                  close={closeReview} length={game.match_length}
+                  onTurn={(index) => reviewTurn(index, "turns")}
+                />
+              ) : reviewedEntry || (postMoveFeedback && !mistakeCardDismissed && !game.winner) ? (
                 <MistakeCard
                   key={reviewedEntry ? selectedHistoryIndex : "live"}
                   feedback={postMoveFeedback}
@@ -2344,6 +2379,8 @@ export default function Home() {
                           index={selectedHistoryIndex}
                           scope={reviewScope}
                           onSelect={reviewTurn}
+                          onCube={reviewCube}
+                          cubeLabels={cubeReview.decisions.map((d) => cubeLabel(d, playerName(d.player)))}
                         />
                         {renderLuck(selectedHistoryIndex)}
                       </>
@@ -2370,7 +2407,7 @@ export default function Home() {
                   onToggleArrows={hasBetterPostMove ? () => setArrowsVisible((v) => !v) : undefined}
                 />
               ) : null}
-              {game?.winner && !watching && !reviewedEntry
+              {game?.winner && !watching && !reviewedEntry && !cubeDecision
                 ? (() => {
                     const perf = perfFromMoveHistory(game.move_history ?? []);
                     return (
@@ -2390,6 +2427,7 @@ export default function Home() {
                         pipBlack={pipCounts?.black ?? 0}
                         perfWhite={perf.white}
                         perfBlack={perf.black}
+                        cubeReview={cubeReviewButton}
                         difficulty={game.mode === "VS_COMPUTER" ? game.computer_difficulty ?? "BEGINNER" : null}
                         ratingNote={missingGradesId && (
                           gradeStatus === "loading" ? "Analyzing earlier computer turns…" :
@@ -2655,7 +2693,7 @@ export default function Home() {
               <summary>
                 Match review · {game.move_history.length}{" "}
                 {game.move_history.length === 1 ? "turn" : "turns"} · {mistakeHistoryEntries.length}{" "}
-                {mistakeHistoryEntries.length === 1 ? "mistake" : "mistakes"}
+                {game.match_length > 1 && "checker "}{mistakeHistoryEntries.length === 1 ? "mistake" : "mistakes"}
               </summary>
               {game.post_game_review && (
                 <p>
@@ -2665,6 +2703,7 @@ export default function Home() {
                   {game.post_game_review.average_equity_loss.toFixed(3)}
                 </p>
               )}
+              {cubeReviewButton}
               <MistakeHistory
                 entries={mistakeHistoryEntries}
                 selectedIndex={selectedHistoryIndex}

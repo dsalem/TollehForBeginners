@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from functools import lru_cache
 import json
 import subprocess
 import sys
+from typing import Literal
 
 if __name__ != "__main__":
     # The standalone native worker needs neither the application nor its engine.
@@ -13,8 +15,25 @@ if __name__ != "__main__":
     from .engine import DummyEngine, GnuBgEngine
 
 
+@dataclass(frozen=True)
+class CubeEvaluation:
+    """Both decisions and the offerer's match-win probability for each line.
+
+    The responder minimizes the offerer's chance. Their own chance is 1 - p.
+    The fallback recommends actions without assigning a numeric review cost.
+    """
+
+    double: bool
+    take: bool
+    too_good: bool
+    source: Literal["gnu", "estimate"]
+    no_double: float | None = None
+    double_take: float | None = None
+    double_pass: float | None = None
+
+
 @lru_cache(maxsize=128)
-def _native_decision(rows: tuple, need: int, other: int, cube: int) -> tuple[bool, bool]:
+def _native_decision(rows: tuple, need: int, other: int, cube: int) -> CubeEvaluation:
     # GNU's score and cube ownership are process-global. Keep them out of the
     # API process, including when several matches are being evaluated at once.
     result = subprocess.run(
@@ -22,10 +41,19 @@ def _native_decision(rows: tuple, need: int, other: int, cube: int) -> tuple[boo
         input=json.dumps([rows, need, other, cube]),
         text=True, capture_output=True, timeout=4, check=True,
     )
-    double, take, too_good, *_ = json.loads(result.stdout)
+    double, take, too_good, *chances = json.loads(result.stdout)
     if any(flag not in (0, 1) for flag in (double, take, too_good)):
         raise ValueError("Invalid native cube decision")
-    return bool(double and not too_good), bool(take)
+    # With set.score(), GNU's last three outputs are already match-winning
+    # probabilities. Allow single-precision roundoff at certain wins/losses.
+    # If an older binding only supplies flags, keep its playing decisions.
+    if len(chances) == 3 and all(
+        type(p) in (int, float) and -1e-6 <= p <= 1 + 1e-6 for p in chances
+    ):
+        chances = [min(1.0, max(0.0, p)) for p in chances]
+    else:
+        chances = []
+    return CubeEvaluation(bool(double and not too_good), bool(take), bool(too_good), "gnu", *chances)
 
 
 @lru_cache(maxsize=256)
@@ -43,12 +71,12 @@ def _match_chance(need: int, other: int, post_crawford: bool) -> float:
     ) / 2
 
 
-def _fallback_decision(game: GameState, rows: tuple, need: int, other: int) -> tuple[bool, bool]:
+def _fallback_decision(game: GameState, rows: tuple, need: int, other: int) -> CubeEvaluation:
     opponent, mover = rows
     # One or two checkers on the ace point always finish this roll. Play on
     # for a certain gammon if the opponent hasn't borne off a checker yet.
     if 0 < sum(mover) <= 2 and not any(mover[1:]):
-        return sum(opponent) < 15, False
+        return CubeEvaluation(sum(opponent) < 15, False, sum(opponent) == 15, "estimate")
 
     ev = DummyEngine().evaluate_position(game.board_state, game.cube_offered_by or game.current_turn)
 
@@ -77,26 +105,37 @@ def _fallback_decision(game: GameState, rows: tuple, need: int, other: int) -> t
     # the opponent already wins the match on a single at the current stake.
     reserve = 0.15 * (passed - chance(lost=cube)) if other > cube else 0.0
     double = roll < passed and (taken >= passed or taken > roll + reserve)
-    return double, taken <= passed
+    # The reserve changes the decision without modeling future redoubles.
+    # These fixed-stake estimates would give misleading numeric error costs.
+    too_good = roll > passed and taken >= passed
+    return CubeEvaluation(double, taken <= passed, too_good, "estimate")
 
 
-def decide_cube(game: GameState) -> str:
-    """Choose a legal offer vs roll, or respond to the pending offer."""
+def evaluate_cube(game: GameState) -> CubeEvaluation:
+    """Evaluate the position before the roll, including any pending offer.
+
+    The board, offerer and pre-double stake are unchanged when responding,
+    so both decisions reuse one cached GNU search.
+    """
     mover = game.cube_offered_by or game.current_turn
     need, other = game.match_length - game.score_white, game.match_length - game.score_black
     if mover == PlayerColor.BLACK:
         need, other = other, need
     rows = tuple(map(tuple, GnuBgEngine.board_state_to_gnubg_board(game.board_state, mover)))
-    decision = None
     if GnuBgEngine.is_available():
         try:
-            decision = _native_decision(rows, need, other, game.cube_value)
+            return _native_decision(rows, need, other, game.cube_value)
         except (subprocess.SubprocessError, OSError, ValueError, TypeError):
             pass
-    double, take = decision or _fallback_decision(game, rows, need, other)
+    return _fallback_decision(game, rows, need, other)
+
+
+def decide_cube(game: GameState) -> str:
+    """Choose a legal offer vs roll, or respond to the pending offer."""
+    decision = evaluate_cube(game)
     if game.cube_offered_by is not None:
-        return "accept" if take else "reject"
-    return "offer" if double else "roll"
+        return "accept" if decision.take else "reject"
+    return "offer" if decision.double else "roll"
 
 
 if __name__ == "__main__":

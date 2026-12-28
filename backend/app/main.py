@@ -43,6 +43,7 @@ from .engine import (
 from . import stats_db
 from . import dice as fair_dice
 from .cube import decide_cube
+from .cube_review import CubeReview, review_page
 from .luck import LuckAnalysis, analyze_luck
 from .match_luck import MatchLuck, summarize
 from .snapshots import SnapshotStore
@@ -665,6 +666,11 @@ def _find_game(game_id: str) -> GameState | None:
             data = SNAPSHOTS.load(f"game:{game_id}")
             if data is not None:
                 game, history, session = _match_json.validate_json(data)
+                if b'"cube_history"' not in data and (
+                    game.turn_history or game.cube_offered_by or game.cube_value > 1
+                    or game.score_white or game.score_black
+                ):
+                    game.cube_history_complete = False
                 if b'"crawford_used"' not in data:
                     _restore_legacy_crawford(game, history)
                 # A monotonic deadline from the previous process is meaningless.
@@ -847,6 +853,14 @@ def _draw_pair(game: GameState, *, opening: bool = False) -> tuple[int, int]:
         pair = (randint(1, 6), randint(1, 6))
         if not opening or pair[0] != pair[1]:
             return pair
+
+
+def _roll_for_turn(game: GameState) -> DiceRoll:
+    # Commit the choice only after a successful draw, before the dice enter
+    # game state. The automatic opening roll never involves a cube decision.
+    roll = DiceRoll(*_draw_pair(game))
+    game.record_cube_decision()
+    return roll
 
 
 def _initialize_opening_roll(game: GameState) -> None:
@@ -1418,7 +1432,7 @@ def _advance_computer_phase(game: GameState) -> None:
                 game.cube_offered_by = COMPUTER_PLAYER
                 return
             game.computer_turn_phase = ComputerTurnPhase.ROLLING
-            game.current_dice_roll = DiceRoll(*_draw_pair(game))
+            game.current_dice_roll = _roll_for_turn(game)
             game.last_computer_roll = game.current_dice_roll
             _prepare_computer_play(game)
             game.computer_turn_ready_at = now + COMPUTER_ROLL_DISPLAY_SECONDS
@@ -1675,6 +1689,7 @@ def create_game(request: CreateGameRequest) -> GameStateResponse:
 def _resolve_cube(game: GameState, action: str) -> None:
     offerer = game.cube_offered_by
     assert offerer is not None
+    game.record_cube_decision("take" if action == "accept" else "pass")
     if action == "accept":
         game.cube_value *= 2
         game.cube_owner = BoardState.opponent(offerer)
@@ -1778,7 +1793,7 @@ async def roll_dice(game_id: str, player_id: str | None = None) -> RollDiceRespo
     if game.cube_offered_by is not None:
         raise HTTPException(status_code=400, detail="Resolve pending cube offer first.")
 
-    game.current_dice_roll = DiceRoll(*_draw_pair(game))
+    game.current_dice_roll = _roll_for_turn(game)
     _save_game(game)
     await BROADCASTS.broadcast_game_state(game)
     return RollDiceResponse(
@@ -2008,6 +2023,16 @@ def _finished_luck(game_id: str) -> MatchLuck:
         return summarize(history, game.opening_turns)
     except (subprocess.SubprocessError, OSError, ValueError) as exc:
         raise HTTPException(503, "Could not estimate dice luck. Please retry.") from exc
+
+
+@app.get("/games/{game_id}/cube-review")
+def cube_review(game_id: str, offset: int = 0) -> CubeReview:
+    game = _get_game_or_404(game_id)
+    if not game.winner:
+        raise HTTPException(409, "Cube analysis is available after the match.")
+    if not 0 <= offset <= len(game.cube_history):
+        raise HTTPException(400, "Invalid cube review offset.")
+    return review_page(game, offset)
 
 
 @app.get("/games/{game_id}/match-luck")

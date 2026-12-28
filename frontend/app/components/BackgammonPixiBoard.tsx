@@ -60,6 +60,7 @@ type Props = {
   rolling: boolean;
   /** In a completed match the rail shows the historical turn and dice. */
   reviewTurnNumber?: number;
+  reviewGameNumber?: number;
   /** When true, render the board from BLACK's perspective (home at bottom). */
   flipBoard?: boolean;
   /** When true, the dice are the "roll for first move" pair — show one on
@@ -465,6 +466,7 @@ export default function BackgammonPixiBoard({
   rollId,
   rolling,
   reviewTurnNumber,
+  reviewGameNumber,
   flipBoard = false,
   isOpeningRoll = false,
   scoreWhite,
@@ -642,6 +644,7 @@ export default function BackgammonPixiBoard({
     bestArrows,
     arrowsVisible,
     reviewTurnNumber,
+    reviewGameNumber,
     flipBoard,
     isOpeningRoll,
     scoreWhite,
@@ -772,10 +775,10 @@ export default function BackgammonPixiBoard({
       .fill(woodGrad)
       .stroke({ color: palette.railEdge, width: stroke.railEdgeWidth });
     root.addChild(rail);
-    if (reviewTurnNumber) {
+    if (reviewTurnNumber || reviewGameNumber) {
       drawAction(root, "BACK", FRAME + 4, FRAME + 18, true, "menu", palette.btnMenu);
-      addText(root, "TURN", FRAME + 40, FRAME + 101, 15, palette.textOnRail).anchor.set(0.5);
-      addText(root, String(reviewTurnNumber), FRAME + 40, FRAME + 133, 28, palette.textOnRail).anchor.set(0.5);
+      addText(root, reviewGameNumber ? "GAME" : "TURN", FRAME + 40, FRAME + 101, 15, palette.textOnRail).anchor.set(0.5);
+      addText(root, String(reviewGameNumber ?? reviewTurnNumber), FRAME + 40, FRAME + 133, 28, palette.textOnRail).anchor.set(0.5);
     } else {
       drawAction(root, "MENU", FRAME + 10, FRAME + 18, true, "menu", palette.btnMenu);
       drawAction(root, "UNDO", FRAME + 10, FRAME + 76, canUndo, "undo", palette.btnUndoLeft);

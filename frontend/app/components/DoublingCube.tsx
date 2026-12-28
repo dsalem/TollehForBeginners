@@ -32,6 +32,20 @@ function CubeFace({ value }: { value: number }) {
   return <span className="cube-face" aria-hidden="true">{value}</span>;
 }
 
+export function CubeRail({ value, owner, locked, reason }: {
+  value: number; owner: string | null; locked?: boolean; reason?: string | null;
+}) {
+  const description = locked ? "Crawford game. No doubling this game."
+    : `Cube ×${value} · ${owner ?? "Centered"}`;
+  return (
+    <div className={`cube-rail${locked ? " cube-locked" : ""}`} role="img"
+      aria-label={description} title={reason ? `${description} · ${reason}` : description}>
+      <CubeFace value={value} />
+      <span>{locked ? "Crawford" : owner ?? "Center"}</span>
+    </div>
+  );
+}
+
 function CubeDecision({
   game, name, incoming, busy, error, onConfirm, onOffer, onRespond,
 }: Props) {
@@ -123,10 +137,6 @@ export default function DoublingCube(props: Props) {
   const { cube_value: value, cube_owner: owner, cube_offered_by: offered, is_crawford } = game;
   const previous = useRef(game);
   const [notice, setNotice] = useState("");
-  const ownerLabel = owner ? name(owner) : "Center";
-  const description = is_crawford
-    ? "Crawford game. No doubling this game."
-    : `Cube ×${value} · ${owner ? ownerLabel : "Centered"}`;
 
   // Includes immediate computer replies and online replies received by socket.
   useEffect(() => {
@@ -148,15 +158,7 @@ export default function DoublingCube(props: Props) {
 
   return (
     <>
-      <div
-        className={`cube-rail${is_crawford ? " cube-locked" : ""}`}
-        role="img"
-        aria-label={description}
-        title={game.cube_block_reason ? `${description} · ${game.cube_block_reason}` : description}
-      >
-        <CubeFace value={value} />
-        <span>{is_crawford ? "Crawford" : ownerLabel}</span>
-      </div>
+      <CubeRail value={value} owner={owner && name(owner)} locked={is_crawford} reason={game.cube_block_reason} />
       {canOffer && (
         <button className="cube-offer" onClick={() => onConfirm(true)} aria-haspopup="dialog">
           <CubeFace value={value * 2} />

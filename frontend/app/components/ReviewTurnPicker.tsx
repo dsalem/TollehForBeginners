@@ -8,9 +8,11 @@ type Props = {
   index: number;
   scope: ReviewScope;
   onSelect: (index: number, scope: ReviewScope) => void;
+  cubeLabels?: string[];
+  onCube?: (index: number) => void;
 };
 
-export default function ReviewTurnPicker({ turns, mistakes, index, scope, onSelect }: Props) {
+export default function ReviewTurnPicker({ turns, mistakes, index, scope, onSelect, cubeLabels, onCube }: Props) {
   const step = scope === "mistakes" ? "mistake" : "turn";
   const position = scope === "mistakes" ? mistakes.indexOf(index) : index;
   const count = scope === "mistakes" ? mistakes.length : turns.length;
@@ -38,12 +40,18 @@ export default function ReviewTurnPicker({ turns, mistakes, index, scope, onSele
         value={`${scope}/${index}`}
         onChange={(event) => {
           const [group, i] = event.target.value.split("/");
+          if (group === "cube") return onCube?.(Number(i));
           onSelect(Number(i), group === "mistakes" ? "mistakes" : "turns");
         }}
       >
         {mistakes.length > 0 && (
           <optgroup label="Mistakes">
             {mistakes.map((i) => option(i, "mistakes"))}
+          </optgroup>
+        )}
+        {!!cubeLabels?.length && (
+          <optgroup label="Cube decisions">
+            {cubeLabels.map((label, i) => <option key={i} value={`cube/${i}`}>{label}</option>)}
           </optgroup>
         )}
         <optgroup label="All turns">{turns.map((_, i) => option(i, "turns"))}</optgroup>
