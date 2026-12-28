@@ -41,7 +41,7 @@ def _native_scores(rows: tuple, dice: tuple[int, int], depth: int, win_only: boo
 
 
 @lru_cache(maxsize=128)
-def race_probabilities(rows: tuple) -> tuple[float, float] | None:
+def resignation_probabilities(rows: tuple) -> tuple[float, float] | None:
     """Pre-roll win and gammon-loss chances, without heuristic substitution."""
     if not GnuBgEngine.is_available():
         return None

@@ -1,15 +1,15 @@
-"""Computer resignation offers for a race with Black on roll."""
+"""Computer resignation offers with Black on roll."""
 
 from typing import Literal
 
 from .domain import GameState, PlayerColor, Resignation
-from .engine import GnuBgEngine, race_probabilities
+from .engine import GnuBgEngine, resignation_probabilities
 
 
 MAX_COMEBACK = 0.005
 
 
-def _race_loss(game: GameState) -> Literal[1, 2] | None:
+def _loss_multiplier(game: GameState) -> Literal[1, 2] | None:
     board = game.board_state
     single_enough = (
         game.score_white + game.cube_value >= game.match_length
@@ -18,14 +18,15 @@ def _race_loss(game: GameState) -> Literal[1, 2] | None:
     if game.declined_computer_multiplier >= (1 if single_enough else 2):
         return None
 
-    # Each row runs from its side's ace point to the bar. Wait until all
-    # checkers have passed each other, so a hit cannot change the race.
+    # Each row runs from its side's ace point to the bar. With contact left,
+    # wait until White has started bearing off and let GNU account for hits.
     white, black = GnuBgEngine.board_state_to_gnubg_board(board, PlayerColor.BLACK)
-    if white[-1] or black[-1] or not any(white) or not any(black):
+    if white[-1] or not any(white) or not any(black):
         return None
     white_back = max(i for i, n in enumerate(white, 1) if n)
     black_back = max(i for i, n in enumerate(black, 1) if n)
-    if white_back + black_back >= 25:
+    contact = white_back + black_back >= 25
+    if contact and not board.borne_off_counts[PlayerColor.WHITE]:
         return None
     if not single_enough and black_back > 18 and game.score_white + 2 * game.cube_value < game.match_length:
         # A backgammon could still be worth more than the largest offer.
@@ -42,16 +43,16 @@ def _race_loss(game: GameState) -> Literal[1, 2] | None:
     # White finishes. These bounds work even without the native evaluator.
     white_pips = sum(i * n for i, n in enumerate(white, 1))
     black_budget = 4 * ((white_pips + 1) // 2)
-    if finish_moves > black_budget:
+    if not contact and finish_moves > black_budget:
         if single_enough:
             return 1
         if home_moves + 1 > black_budget:
             return 2
 
-    # Only search races where Black trails. Never consult the dice sequence.
+    # Only search when Black trails. Never consult the dice sequence.
     if sum(i * n for i, n in enumerate(black, 1)) <= white_pips:
         return None
-    chances = race_probabilities((tuple(white), tuple(black)))
+    chances = resignation_probabilities((tuple(white), tuple(black)))
     if chances is None:
         return None
     win, lose_gammon = chances
@@ -66,7 +67,7 @@ def _race_loss(game: GameState) -> Literal[1, 2] | None:
 
 
 def computer_resignation(game: GameState) -> Resignation | None:
-    multiplier = _race_loss(game)
+    multiplier = _loss_multiplier(game)
     if multiplier is None or multiplier <= game.declined_computer_multiplier:
         return None
     return Resignation(

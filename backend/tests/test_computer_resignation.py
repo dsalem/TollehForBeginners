@@ -35,7 +35,7 @@ def test_concedes_only_when_the_value_is_clear(monkeypatch, chances, expected):
         assert rows[0][3] == 5 and rows[1][5] == 15  # Black rolls next.
         return chances
 
-    monkeypatch.setattr(resignation, "race_probabilities", evaluate)
+    monkeypatch.setattr(resignation, "resignation_probabilities", evaluate)
     offer = resignation.computer_resignation(game)
     assert (offer.multiplier if offer else None) == expected
 
@@ -43,14 +43,14 @@ def test_concedes_only_when_the_value_is_clear(monkeypatch, chances, expected):
 def test_match_winning_single_overrides_a_possible_gammon(monkeypatch):
     game = race(black=15)
     game.score_white, game.cube_value = 3, 2
-    monkeypatch.setattr(resignation, "race_probabilities", lambda rows: (0.001, 0.76))
+    monkeypatch.setattr(resignation, "resignation_probabilities", lambda rows: (0.001, 0.76))
     offer = resignation.computer_resignation(game)
     assert offer.multiplier == 1 and offer.points == 2
 
 
-def test_no_offer_in_contact_on_bar_or_with_a_winning_roll(monkeypatch):
-    monkeypatch.setattr(resignation, "race_probabilities", lambda rows: pytest.fail("unexpected search"))
-    assert resignation.computer_resignation(race(white=1, black_point=3)) is None
+def test_no_early_offer_or_offer_with_a_winning_roll_or_backgammon_at_stake(monkeypatch):
+    monkeypatch.setattr(resignation, "resignation_probabilities", lambda rows: pytest.fail("unexpected search"))
+    assert resignation.computer_resignation(race(white=15, black_point=3)) is None
     game = race(white=1, black=14)
     game.board_state.bar_counts[BLACK] = 1
     game.board_state.borne_off_counts[BLACK] = 0
@@ -59,10 +59,30 @@ def test_no_offer_in_contact_on_bar_or_with_a_winning_roll(monkeypatch):
     assert resignation.computer_resignation(race(white=1, black=15, black_point=5)) is None  # Backgammon.
 
 
+@pytest.mark.parametrize("chances,expected", [(None, None), ((0.03, 0), None), ((0.001, 0), 1)])
+def test_contact_requires_confirmation_even_with_an_overwhelming_pip_lead(monkeypatch, chances, expected):
+    game = race(white=1, black_point=3)
+    monkeypatch.setattr(resignation, "resignation_probabilities", lambda rows: chances)
+    offer = resignation.computer_resignation(game)
+    assert (offer.multiplier if offer else None) == expected
+
+
+def test_computer_on_bar_can_concede_if_extra_backgammon_points_do_not_matter(monkeypatch):
+    game = race(white=1, black=14, black_point=15)
+    game.board_state.bar_counts[BLACK] = 1
+    game.board_state.borne_off_counts[BLACK] = 0
+    monkeypatch.setattr(resignation, "resignation_probabilities", lambda rows: (0.001, 0.999))
+    assert resignation.computer_resignation(game) is None
+    game.score_white = 3
+    assert resignation.computer_resignation(game).multiplier == 2
+    game.score_white = 4
+    assert resignation.computer_resignation(game).multiplier == 1
+
+
 def test_can_improve_declined_offer_and_resets_for_new_game(monkeypatch):
     game = race(white=1, black=15, black_point=12)
     game.declined_computer_multiplier = 1
-    monkeypatch.setattr(resignation, "race_probabilities", lambda rows: pytest.fail("unnecessary search"))
+    monkeypatch.setattr(resignation, "resignation_probabilities", lambda rows: pytest.fail("unnecessary search"))
     assert resignation.computer_resignation(game).multiplier == 2
     game.declined_computer_multiplier = 2
     assert resignation.computer_resignation(game) is None

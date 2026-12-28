@@ -20,7 +20,7 @@ On your turn, choose **Menu → Resign game** or use **Resign game** in the turn
 
 Check the points before confirming. Your opponent can accept or decline. The computer accepts a match win and can decline if playing on looks worth more. A decline preserves the turn and dice. Acceptance discards uncommitted moves and starts the next game unless the match is over.
 
-At any difficulty, the computer can offer to resign before rolling once the checkers have passed each other. It waits for a certain loss or a GNU Backgammon estimate of at most 0.5% chance to win. It offers a single when that wins you the match or the gammon is already saved or very unlikely. It offers a double when a gammon is at least 99.5% certain and a backgammon cannot add points. Otherwise it plays on.
+At any difficulty, the computer can offer to resign before rolling. It waits for a certain loss or a GNU Backgammon estimate of at most 0.5% chance to win. If hits are still possible, it waits until you’ve started bearing off and checks whether a hit could turn the game around. It offers a single when that wins you the match or the gammon is already saved or very unlikely. It offers a double when a gammon is at least 99.5% certain and a backgammon cannot add points. Otherwise it plays on.
 
 Choose **View board** to inspect the position, **Accept** to take the points, or **Decline** to play on. The computer won’t repeat a declined offer in that game. It may still offer a gammon after a declined single.
 
