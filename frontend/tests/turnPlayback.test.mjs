@@ -2,7 +2,7 @@ import { checkerPath, flightTimeline } from "../app/lib/checkerPath.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { computePipCount } from "../app/lib/boardAdapter.ts";
-import { isOpponentTurn, planTurn } from "../app/lib/turnPlayback.ts";
+import { canStepComputer, isOpponentTurn, planTurn } from "../app/lib/turnPlayback.ts";
 
 function position() {
   return {
@@ -42,6 +42,22 @@ test("computer and online moves play only for their opponent", () => {
   assert.equal(isOpponentTurn("ONLINE_MULTIPLAYER", "WHITE", "WHITE"), false);
   assert.equal(isOpponentTurn("ONLINE_MULTIPLAYER", null, "BLACK"), false);
   assert.equal(isOpponentTurn("LOCAL", null, "BLACK"), false);
+});
+
+test("a computer resignation pauses stepping until the player replies", () => {
+  const turn = { mode: "VS_COMPUTER", current_turn: "BLACK", winner: null, cube_offered_by: null };
+  assert.equal(canStepComputer(turn), true);
+  for (const multiplier of [1, 2]) {
+    const pending = { ...turn, resignation_offer: { player: "BLACK", multiplier } };
+    assert.equal(canStepComputer(structuredClone(pending)), false);
+    const declined = { ...pending, resignation_offer: null };
+    assert.equal(canStepComputer(declined), true);
+    assert.equal(canStepComputer({ ...declined, winner: "WHITE" }), false);
+    assert.equal(canStepComputer({ ...declined, current_turn: "WHITE" }), false);
+  }
+  assert.equal(canStepComputer({ ...turn, cube_offered_by: "BLACK" }), false);
+  assert.equal(canStepComputer({ ...turn, mode: "LOCAL" }), false);
+  assert.equal(canStepComputer({ ...turn, mode: "ONLINE_MULTIPLAYER" }), false);
 });
 
 test("a bar entry hits a blot, then the same checker joins a stack", () => {

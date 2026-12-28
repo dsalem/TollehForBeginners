@@ -569,6 +569,7 @@ class GameState:
     cube_history_complete: bool = True
     resignation_offer: Resignation | None = None
     resignations: list[Resignation] = field(default_factory=list)
+    declined_computer_multiplier: int = 0
 
     def roll_index(self, turn_index: int, game_number: int) -> int:
         # A resignation can consume a roll without creating a checker turn.
@@ -595,6 +596,7 @@ class GameState:
         self.cube_value = 1
         self.cube_owner = None
         self.cube_offered_by = None
+        self.declined_computer_multiplier = 0
         self.is_crawford = (
             self.match_length > 1
             and not self.crawford_used

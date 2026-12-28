@@ -48,6 +48,7 @@ from .cube import decide_cube
 from .cube_review import CubeReview, review_page
 from .luck import LuckAnalysis, analyze_luck
 from .match_luck import MatchLuck, summarize
+from .resignation import computer_resignation
 from .snapshots import SnapshotStore
 
 app = FastAPI(title="Backgammon API")
@@ -1416,7 +1417,7 @@ def _computer_review(game: GameState, play: TurnMove) -> PostMoveAnalysisRespons
 
 
 def _progress_computer_turn(game: GameState) -> None:
-    if game.mode != GameMode.VS_COMPUTER or game.winner or game.cube_offered_by:
+    if game.mode != GameMode.VS_COMPUTER or game.winner or game.cube_offered_by or game.resignation_offer:
         return
 
     # GET, legal-move polling and /computer/step can overlap during ranking.
@@ -1426,9 +1427,9 @@ def _progress_computer_turn(game: GameState) -> None:
             return
         _advancing.add(game.game_id)
     try:
-        before = game.computer_turn_phase, game.cube_offered_by
+        before = game.computer_turn_phase, game.cube_offered_by, game.resignation_offer
         _advance_computer_phase(game)
-        if (game.computer_turn_phase, game.cube_offered_by) != before:
+        if (game.computer_turn_phase, game.cube_offered_by, game.resignation_offer) != before:
             _save_game(game)
     finally:
         with _restore_lock:
@@ -1449,6 +1450,10 @@ def _advance_computer_phase(game: GameState) -> None:
 
     if phase == ComputerTurnPhase.IDLE:
         if game.current_dice_roll is None:
+            offer = computer_resignation(game)
+            if offer:
+                game.resignation_offer = offer
+                return
             if game.cube_block_reason(COMPUTER_PLAYER) is None and decide_cube(game) == "offer":
                 game.cube_offered_by = COMPUTER_PLAYER
                 return
@@ -1868,9 +1873,11 @@ async def respond_resignation(
     if (request.game_number != offer.game_number or request.turn_index != offer.turn_index
             or request.multiplier != offer.multiplier):
         raise HTTPException(status_code=409, detail="This resignation offer has changed.")
-    game.resignation_offer = None
     if request.accept:
         _accept_resignation(game, offer)
+    elif game.mode == GameMode.VS_COMPUTER:
+        game.declined_computer_multiplier = offer.multiplier
+    game.resignation_offer = None
     _save_game(game)
     response = _serialize_game_state(game)
     await BROADCASTS.broadcast_game_state(game)

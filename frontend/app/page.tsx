@@ -37,6 +37,7 @@ import {
 import {
   type Flight,
   applyMoveToBoard,
+  canStepComputer,
   cloneBoard,
   isOpponentTurn,
   opponent,
@@ -751,12 +752,7 @@ export default function Home() {
   const isOnlineGame = game?.mode === "ONLINE_MULTIPLAYER";
   const isOnlineMyTurn =
     !isOnlineGame || (onlinePlayerColor !== null && game.current_turn === onlinePlayerColor);
-  const isComputerTurnActive =
-    !watching &&
-    game?.mode === "VS_COMPUTER" &&
-    game.current_turn === "BLACK" &&
-    !game.cube_offered_by &&
-    game.winner === null;
+  const isComputerTurnActive = !watching && canStepComputer(game);
   const isTurnLocked =
     watching ||
     isComputerTurnActive ||
@@ -1932,6 +1928,7 @@ export default function Home() {
           consecutiveFailures = 0;
           setGame(updated);
           setError(null);
+          if (!canStepComputer(updated)) return;
         }
       } catch (caught) {
         if (cancelled) return;
@@ -2054,7 +2051,10 @@ export default function Home() {
   useEffect(() => {
     if (!canOfferDouble && !isBusy) setConfirmingDouble(false);
   }, [canOfferDouble, isBusy]);
-  const activePlayer = watching ? entry!.player : (cubeDecision?.player ?? reviewedEntry?.player ?? game?.current_turn);
+  const activePlayer = watching ? entry!.player
+    : (cubeDecision?.player ?? reviewedEntry?.player ?? game?.winner ?? game?.current_turn);
+  const deferResignation = game?.resignation_offer &&
+    (awaitingReviewAck || hasBetterPostMove || historyFlight || reportOpen);
   useEffect(() => {
     if (!canRoll) return;
     const rollOnSpace = (event: KeyboardEvent) => {
@@ -2212,6 +2212,7 @@ export default function Home() {
           <b>Resign a game.</b> On your turn, open Menu and choose Resign game. A single gives
           your opponent the cube value. A double (gammon) gives twice that if you haven’t borne
           off a checker and a single wouldn’t end the match. If your opponent declines, play continues.
+          When the computer offers to resign, accept to collect the points or decline to play on.
         </p>
         <p>
           <b>Review the cube.</b> After a match, choose Cube decisions to see missed doubles,
@@ -2284,7 +2285,7 @@ export default function Home() {
           </div>
           <div className="table">
             <div className="board-shell">
-              {!game.winner && (
+              {!game.winner && !deferResignation && (
                 <GameMenu
                   key={game.game_id}
                   game={game}
@@ -2726,6 +2727,7 @@ export default function Home() {
                     !currentDice &&
                     !hasBetterPostMove &&
                     !game.winner &&
+                    !game.resignation_offer &&
                     !game.cube_offered_by && (
                       <button
                         className="watch-again"

@@ -139,3 +139,15 @@ export function isOpponentTurn(mode: string, local: PlayerColor | null, mover: P
     ? mover === "BLACK"
     : mode === "ONLINE_MULTIPLAYER" && local !== null && mover !== local;
 }
+
+// Black stays on turn while the player considers an offer, including after a reload.
+export function canStepComputer(game: {
+  mode: string;
+  current_turn: PlayerColor;
+  winner: PlayerColor | null;
+  cube_offered_by: PlayerColor | null;
+  resignation_offer?: { player: PlayerColor } | null;
+} | null) {
+  return game?.mode === "VS_COMPUTER" && game.current_turn === "BLACK" &&
+    !game.winner && !game.cube_offered_by && !game.resignation_offer;
+}

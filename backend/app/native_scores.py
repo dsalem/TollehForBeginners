@@ -15,6 +15,10 @@ def main() -> None:
     import gnubg_nn
 
     board, dice, depth, win_only = json.load(sys.stdin)
+    if dice is None:
+        # A resignation is decided before rolling, from the position alone.
+        json.dump(gnubg_nn.probabilities(board, depth), sys.stdout, allow_nan=False)
+        return
     if win_only:
         # Both sides one point away. Score is process-global, so set it
         # only in this search's worker, never on the shared API process.

@@ -178,3 +178,104 @@ def test_resigned_rolls_advance_verified_dice_without_inventing_checker_moves(mo
     luck = client.get(f"{path}/match-luck").raise_for_status().json()
     assert luck["games"] == 3 and luck["drops"] == 0
     assert [turn["before"] for turn in luck["turns"]] == [0.5, 0.5]
+
+
+def lost_computer_turn(monkeypatch, *, off, length, cube, white_point=1):
+    """Play the committed White opening, then put Black in a lost race before its roll."""
+    monkeypatch.setattr(dice, "token_hex", lambda size: bytes(range(32)).hex())
+    ticket = {**client.post("/dice/commit").json(), "client_seed": "55" * 32}
+    state = client.post("/games", json={
+        "mode": "VS_COMPUTER", "match_length": length, "dice": ticket,
+    }).raise_for_status().json()
+    game = main.IN_MEMORY_GAMES[state["game_id"]]
+    path = "/games/" + game.game_id
+    played = play(path)  # White opens 5-3. The next committed pair is 3-1.
+    game.cube_value, game.cube_owner = cube, WHITE if cube > 1 else None
+    board = game.board_state = BoardState.empty()
+    board.points[white_point - 1] = Point(WHITE, 1)
+    board.points[18 if off else 11] = Point(BLACK, 15 - off)
+    board.borne_off_counts[WHITE], board.borne_off_counts[BLACK] = 14, off
+
+    draws = []
+    draw_pair = main._draw_pair
+
+    def track_draw(game, *, opening=False):
+        draws.append((len(game.turn_history), opening))
+        return draw_pair(game, opening=opening)
+
+    monkeypatch.setattr(main, "_draw_pair", track_draw)
+    return path, played, draws
+
+
+@pytest.mark.parametrize("off,length,cube,multiplier", [
+    (1, 7, 2, 1),  # Black has already saved the gammon.
+    (0, 5, 2, 2),  # Conceding a gammon at two awards four and starts Crawford.
+    (0, 1, 1, 1),  # A single is enough to win the match.
+])
+def test_computer_offers_before_rolling_and_waits_for_acceptance_across_restart(
+    monkeypatch, off, length, cube, multiplier,
+):
+    path, played, draws = lost_computer_turn(monkeypatch, off=off, length=length, cube=cube)
+    pending = client.post(f"{path}/computer/step").raise_for_status().json()
+    req = offer(BLACK, multiplier, turn_index=1)
+    expected = {**req, "points": multiplier * cube, "dice_roll": None}
+    assert pending["resignation_offer"] == expected
+    assert pending["current_turn"] == BLACK and pending["current_dice_roll"] is None
+    assert pending["cube_offered_by"] is None and pending["score"] == {WHITE: 0, BLACK: 0}
+    assert pending["dice_proof"] == played["dice_proof"]
+    assert resume(path) == pending
+    assert client.get(f"{path}/legal-moves").json() == {"moves": []}
+    assert client.post(f"{path}/computer/step").json() == pending
+    assert draws == []
+
+    answer = response(req)
+    wrong_player = client.post(f"{path}/resign/respond", json={**answer, "player": BLACK})
+    assert wrong_player.status_code in (400, 403)
+    accepted = client.post(f"{path}/resign/respond", json=answer).raise_for_status().json()
+    assert accepted["resignations"] == [expected] and accepted["resignation_offer"] is None
+    assert accepted["score"] == {WHITE: multiplier * cube, BLACK: 0}
+    assert accepted["move_history"] == played["move_history"]
+    assert accepted["turn_history"] == played["turn_history"]
+    assert not main.IN_MEMORY_GAMES[played["game_id"]].cube_history
+    assert client.post(f"{path}/resign/respond", json=answer).status_code == 400
+    if length == 1:
+        assert accepted["winner"] == WHITE and accepted["current_dice_roll"] is None
+        assert accepted["dice_proof"]["server_seed"] == bytes(range(32)).hex()
+        assert draws == []
+    else:
+        assert accepted["winner"] is None and accepted["cube_value"] == 1
+        assert accepted["is_crawford"] == (multiplier * cube == length - 1)
+        assert accepted["current_dice_roll"] == {"die_1": 3, "die_2": 1}
+        assert accepted["dice_proof"]["openings"] == [0, 1]
+        assert draws == [(1, True)]
+    assert resume(path) == accepted
+
+
+def test_declined_computer_single_survives_restart_and_does_not_repeat(monkeypatch):
+    now = 0.0
+    monkeypatch.setattr(main, "monotonic", lambda: now)
+    path, played, draws = lost_computer_turn(monkeypatch, off=1, length=1, cube=1, white_point=6)
+    pending = client.post(f"{path}/computer/step").raise_for_status().json()
+    assert pending["resignation_offer"]["multiplier"] == 1
+    answer = response(offer(BLACK, turn_index=1), accept=False)
+    declined = client.post(f"{path}/resign/respond", json=answer).raise_for_status().json()
+    assert declined["resignation_offer"] is None and declined["resignations"] == []
+    assert declined["board_state"] == pending["board_state"]
+    assert declined["move_history"] == played["move_history"]
+    assert declined["score"] == played["score"]
+
+    rolling = resume(path)
+    assert rolling["resignation_offer"] is None
+    assert rolling["current_dice_roll"] == {"die_1": 3, "die_2": 1}
+    assert draws == [(1, False)]
+    for now in (1.0, 2.0):
+        moved = client.post(f"{path}/computer/step").raise_for_status().json()
+    assert moved["current_turn"] == WHITE and len(moved["move_history"]) == 2
+    assert moved["move_history"][-1]["dice_roll"] == rolling["current_dice_roll"]
+    assert client.post(f"{path}/roll").json()["dice_roll"] == {"die_1": 4, "die_2": 1}
+    play(path)  # White moves from the 6-point to the ace, still certain to win.
+    now = 3.0
+    following = client.post(f"{path}/computer/step").raise_for_status().json()
+    assert following["resignation_offer"] is None
+    assert following["current_dice_roll"] == {"die_1": 3, "die_2": 3}
+    assert draws == [(1, False), (2, False), (3, False)]

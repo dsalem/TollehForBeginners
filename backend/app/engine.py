@@ -22,18 +22,36 @@ except Exception:  # pragma: no cover - optional dependency
 _GNUBG_ROLLOUT_LOCK = threading.Lock()
 
 
-@lru_cache(maxsize=128)
-def _native_scores(rows: tuple, dice: tuple[int, int], depth: int, win_only: bool = False) -> dict:
-    """Keep win-only searches separate from searches that value gammons."""
+def _native_search(rows: tuple, dice: tuple[int, int] | None, depth: int, win_only: bool):
     completed = subprocess.run(
         [sys.executable, str(Path(__file__).with_name("native_scores.py"))],
         input=json.dumps([rows, dice, depth, win_only]),
         text=True, capture_output=True, timeout=4 if depth <= 2 else 55, check=True,
     )
-    scores = json.loads(completed.stdout)
+    return json.loads(completed.stdout)
+
+
+@lru_cache(maxsize=128)
+def _native_scores(rows: tuple, dice: tuple[int, int], depth: int, win_only: bool = False) -> dict:
+    """Keep win-only searches separate from searches that value gammons."""
+    scores = _native_search(rows, dice, depth, win_only)
     if not scores:
         raise ValueError("No native scores")
     return scores
+
+
+@lru_cache(maxsize=128)
+def race_probabilities(rows: tuple) -> tuple[float, float] | None:
+    """Pre-roll win and gammon-loss chances, without heuristic substitution."""
+    if not GnuBgEngine.is_available():
+        return None
+    try:
+        win, _, _, gammon, _ = _native_search(rows, None, 2, False)
+        if 0 <= win <= 1 and 0 <= gammon <= 1 - win + 1e-6:
+            return win, gammon
+    except (subprocess.SubprocessError, OSError, ValueError, TypeError):
+        pass
+    return None
 
 
 def _extract_rollout_probabilities(rollout_result: Any) -> Any:
