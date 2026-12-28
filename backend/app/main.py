@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import Enum
 from functools import lru_cache
-from random import choice, choices
+from random import choices
 from secrets import SystemRandom
 from string import ascii_uppercase, digits
 from threading import RLock
@@ -104,6 +104,14 @@ ENGINE = GnuBgEngine(
 # every move it makes and would noticeably slow gameplay. Analysis is
 # decoupled and only runs on demand (post-move card + HINT button).
 COMPUTER_RANKING_ENGINE = create_default_engine(n_plies=1)
+# Weights run from best to worst. Truncate them for shorter lists so
+# Intermediate still favors first place less than Advanced with two plays.
+_COMPUTER_MOVE_WEIGHTS = {
+    ComputerDifficulty.BEGINNER: (20, 20, 20, 20, 20),
+    ComputerDifficulty.INTERMEDIATE: (50, 30, 20),
+    ComputerDifficulty.ADVANCED: (80, 20),
+    ComputerDifficulty.EXPERT: (100,),
+}
 COMPUTER_ROLL_DISPLAY_SECONDS = 0.38
 COMPUTER_MOVED_DISPLAY_SECONDS = 0.5
 
@@ -1454,13 +1462,8 @@ def _choose_computer_turn(
     game: GameState,
     legal_turn_moves: list[TurnMove],
 ) -> TurnMove:
-    difficulty = game.computer_difficulty or ComputerDifficulty.BEGINNER
-
-    if difficulty == ComputerDifficulty.BEGINNER:
-        return choice(legal_turn_moves)
-
-    if game.current_dice_roll is None:
-        return choice(legal_turn_moves)
+    if len(legal_turn_moves) == 1 or game.current_dice_roll is None:
+        return legal_turn_moves[0]
 
     win_only = _single_win_decides_match(game)
     ranked = COMPUTER_RANKING_ENGINE.rank_moves(
@@ -1473,30 +1476,20 @@ def _choose_computer_turn(
     if win_only:
         ranked = _apply_match_context_to_analysis(ranked, game, game.current_turn)
 
-    if not ranked.candidates or ranked.best_move is None:
-        return choice(legal_turn_moves)
+    weights = _COMPUTER_MOVE_WEIGHTS[game.computer_difficulty or ComputerDifficulty.BEGINNER]
+    shortlist: list[TurnMove] = []
+    for candidate in ranked.candidates:
+        if candidate.move in legal_turn_moves:
+            shortlist.append(candidate.move)
+            if len(shortlist) == len(weights):
+                break
 
-    def _pick_if_legal(candidate: TurnMove | None) -> TurnMove | None:
-        if candidate is None:
-            return None
-        for legal in legal_turn_moves:
-            if legal.moves == candidate.moves:
-                return legal
-        return None
-
-    if difficulty == ComputerDifficulty.INTERMEDIATE:
-        picked = _pick_if_legal(ranked.best_move.move)
-        return picked if picked is not None else choice(legal_turn_moves)
-
-    if difficulty == ComputerDifficulty.ADVANCED:
-        top_two = [candidate.move for candidate in ranked.candidates[:2]]
-        legal_top_two = [move for move in top_two if _pick_if_legal(move) is not None]
-        if legal_top_two:
-            return _pick_if_legal(choice(legal_top_two)) or choice(legal_turn_moves)
-        return choice(legal_turn_moves)
-
-    picked = _pick_if_legal(ranked.best_move.move)
-    return picked if picked is not None else choice(legal_turn_moves)
+    if not shortlist:
+        # Both native and heuristic rankings failed to match a legal play.
+        return legal_turn_moves[0]
+    if len(shortlist) == 1:
+        return shortlist[0]
+    return choices(shortlist, weights=weights[:len(shortlist)], k=1)[0]
 
 
 @app.get("/health")

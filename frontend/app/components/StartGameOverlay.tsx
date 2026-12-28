@@ -56,10 +56,10 @@ export default function StartGameOverlay({
   const [copied, setCopied] = useState(false);
   const code = joinCodeInput.trim();
   const labels = {
-    BEGINNER: "The computer picks a legal move at random.",
-    INTERMEDIATE: "Intermediate and Expert both play the engine’s top choice.",
-    ADVANCED: "The computer picks at random from the engine’s top two moves.",
-    EXPERT: "Intermediate and Expert both play the engine’s top choice.",
+    BEGINNER: "Picks at random from the five best plays, with equal chances.",
+    INTERMEDIATE: "Favors the best of the top three plays (50%, 30%, 20%).",
+    ADVANCED: "Picks the best play 80% of the time and the second best 20%.",
+    EXPERT: "Always picks the engine’s highest-ranked play.",
   };
   const gamesPlayed =
     stats &&

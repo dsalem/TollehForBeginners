@@ -14,7 +14,7 @@ from backend.app.domain import (
     SingleCheckerMove,
     TurnMove,
 )
-from backend.app.engine import EvaluationResult, MoveAnalysisResult, MoveCandidate
+from backend.app.engine import DummyEngine, EvaluationResult, MoveAnalysisResult, MoveCandidate
 from backend.app.main import (
     GAME_MOVE_HISTORY,
     IN_MEMORY_GAMES,
@@ -211,7 +211,7 @@ def test_vs_computer_auto_plays_after_human_turn(monkeypatch) -> None:
 
     dice_sequence = _dice_sequence(3, 4)
     monkeypatch.setattr("backend.app.main.randint", lambda _a, _b: next(dice_sequence))
-    monkeypatch.setattr("backend.app.main.choice", lambda options: options[0])
+    monkeypatch.setattr(main_module, "choices", lambda options, **kwargs: options[:1])
 
     player_move_payload = {
         "player": "WHITE",
@@ -670,232 +670,112 @@ def test_cube_offer_vs_computer_auto_rejects_when_position_is_pass(monkeypatch) 
     assert body["score"]["WHITE"] == 1
 
 
-def test_choose_computer_turn_beginner_uses_random_legal_move(monkeypatch) -> None:
-    game = GameState.new_game(
-        game_id="g-beginner",
-        mode=GameMode.VS_COMPUTER,
-        starting_player=PlayerColor.BLACK,
-        computer_difficulty=ComputerDifficulty.BEGINNER,
-    )
-    game.current_turn = PlayerColor.BLACK
-    game.current_dice_roll = DiceRoll(die_1=1, die_2=2)
-
-    first = TurnMove(player=PlayerColor.BLACK, dice_roll=game.current_dice_roll, moves=[])
-    second = TurnMove(player=PlayerColor.BLACK, dice_roll=game.current_dice_roll, moves=[])
-
-    def fail_if_rank_called(*_args, **_kwargs):
-        raise AssertionError("ranking engine should not be used for BEGINNER")
-
-    monkeypatch.setattr(main_module.COMPUTER_RANKING_ENGINE, "rank_moves", fail_if_rank_called)
-    monkeypatch.setattr("backend.app.main.choice", lambda options: options[-1])
-
-    chosen = main_module._choose_computer_turn(game=game, legal_turn_moves=[first, second])
-    assert chosen == second
-
-
-def test_choose_computer_turn_intermediate_and_expert_use_best_ranked_move(
-    monkeypatch,
+@pytest.mark.parametrize(
+    ("difficulty", "weights"),
+    [
+        (ComputerDifficulty.BEGINNER, (20, 20, 20, 20, 20)),
+        (ComputerDifficulty.INTERMEDIATE, (50, 30, 20)),
+        (ComputerDifficulty.ADVANCED, (80, 20)),
+        (ComputerDifficulty.EXPERT, (100,)),
+    ],
+)
+@pytest.mark.parametrize("available", [2, 7])
+def test_computer_chooses_only_among_top_legal_plays(
+    monkeypatch, difficulty, weights, available
 ) -> None:
-    for difficulty in (ComputerDifficulty.INTERMEDIATE, ComputerDifficulty.EXPERT):
-        game = GameState.new_game(
-            game_id=f"g-{difficulty.value.lower()}",
-            mode=GameMode.VS_COMPUTER,
-            starting_player=PlayerColor.BLACK,
-            computer_difficulty=difficulty,
-        )
-        game.current_turn = PlayerColor.BLACK
-        game.current_dice_roll = DiceRoll(die_1=3, die_2=4)
-
-        best = TurnMove(
-            player=PlayerColor.BLACK,
-            dice_roll=game.current_dice_roll,
-            moves=[SingleCheckerMove(player=PlayerColor.BLACK, from_point=1, to_point=4)],
-        )
-        other = TurnMove(
-            player=PlayerColor.BLACK,
-            dice_roll=game.current_dice_roll,
-            moves=[SingleCheckerMove(player=PlayerColor.BLACK, from_point=12, to_point=16)],
-        )
-
-        evaluation = EvaluationResult(
-            equity=0.1,
-            win_probability=0.55,
-            gammon_win_probability=0.05,
-            backgammon_win_probability=0.01,
-            lose_probability=0.45,
-            gammon_lose_probability=0.04,
-            backgammon_lose_probability=0.005,
-        )
-        ranked = MoveAnalysisResult(
-            best_move=MoveCandidate(
-                move=best,
-                resulting_board=BoardState.empty(),
-                evaluation=evaluation,
-                equity=evaluation.equity,
-            ),
-            candidates=[
-                MoveCandidate(
-                    move=best,
-                    resulting_board=BoardState.empty(),
-                    evaluation=evaluation,
-                    equity=evaluation.equity,
-                ),
-                MoveCandidate(
-                    move=other,
-                    resulting_board=BoardState.empty(),
-                    evaluation=evaluation,
-                    equity=evaluation.equity - 0.05,
-                ),
-            ],
-        )
-
-        monkeypatch.setattr(
-            main_module.COMPUTER_RANKING_ENGINE,
-            "rank_moves",
-            lambda *_args, **_kwargs: ranked,
-        )
-        monkeypatch.setattr("backend.app.main.choice", lambda options: options[-1])
-
-        chosen = main_module._choose_computer_turn(
-            game=game,
-            legal_turn_moves=[other, best],
-        )
-        assert chosen == best
-
-
-def test_choose_computer_turn_advanced_delays_and_randomizes_top_two(monkeypatch) -> None:
     game = GameState.new_game(
-        game_id="g-advanced",
-        mode=GameMode.VS_COMPUTER,
-        starting_player=PlayerColor.BLACK,
-        computer_difficulty=ComputerDifficulty.ADVANCED,
+        "difficulty", GameMode.VS_COMPUTER, PlayerColor.BLACK, difficulty, match_length=5
     )
-    game.current_turn = PlayerColor.BLACK
-    game.current_dice_roll = DiceRoll(die_1=5, die_2=6)
+    game.current_dice_roll = DiceRoll(3, 4)
+    ranked = DummyEngine().rank_moves(game.board_state, game.current_dice_roll, game.current_turn)
+    # Deliberately exclude the first engine result and reverse legal order.
+    # A missing move must not use up a slot in the shortlist.
+    playable = [c.move for c in ranked.candidates[1 : available + 1]]
+    assert len(playable) == available
 
-    best = TurnMove(
-        player=PlayerColor.BLACK,
-        dice_roll=game.current_dice_roll,
-        moves=[SingleCheckerMove(player=PlayerColor.BLACK, from_point=1, to_point=6)],
-    )
-    second = TurnMove(
-        player=PlayerColor.BLACK,
-        dice_roll=game.current_dice_roll,
-        moves=[SingleCheckerMove(player=PlayerColor.BLACK, from_point=12, to_point=18)],
-    )
-    third = TurnMove(
-        player=PlayerColor.BLACK,
-        dice_roll=game.current_dice_roll,
-        moves=[SingleCheckerMove(player=PlayerColor.BLACK, from_point=17, to_point=23)],
-    )
+    def rank(**kwargs):
+        assert kwargs["deduplicate_final_states"] is True
+        assert kwargs["win_only"] is False
+        return ranked
 
-    evaluation = EvaluationResult(
-        equity=0.2,
-        win_probability=0.6,
-        gammon_win_probability=0.07,
-        backgammon_win_probability=0.01,
-        lose_probability=0.4,
-        gammon_lose_probability=0.03,
-        backgammon_lose_probability=0.003,
-    )
-    ranked = MoveAnalysisResult(
-        best_move=MoveCandidate(
-            move=best,
-            resulting_board=BoardState.empty(),
-            evaluation=evaluation,
-            equity=evaluation.equity,
-        ),
-        candidates=[
-            MoveCandidate(
-                move=best,
-                resulting_board=BoardState.empty(),
-                evaluation=evaluation,
-                equity=0.2,
-            ),
-            MoveCandidate(
-                move=second,
-                resulting_board=BoardState.empty(),
-                evaluation=evaluation,
-                equity=0.19,
-            ),
-            MoveCandidate(
-                move=third,
-                resulting_board=BoardState.empty(),
-                evaluation=evaluation,
-                equity=0.1,
-            ),
-        ],
-    )
+    def draw(options, *, weights, k):
+        assert k == 1
+        draws.append((options, weights))
+        return [options[-1]]
 
-    monkeypatch.setattr(
-        main_module.COMPUTER_RANKING_ENGINE,
-        "rank_moves",
-        lambda *_args, **_kwargs: ranked,
-    )
-    monkeypatch.setattr("backend.app.main.choice", lambda options: options[-1])
-
-    chosen = main_module._choose_computer_turn(
-        game=game,
-        legal_turn_moves=[third, second, best],
-    )
-    assert chosen == second
+    draws = []
+    monkeypatch.setattr(main_module.COMPUTER_RANKING_ENGINE, "rank_moves", rank)
+    monkeypatch.setattr(main_module, "choices", draw)
+    chosen = main_module._choose_computer_turn(game, playable[::-1])
+    expected = playable[:len(weights)]
+    assert chosen == expected[-1]
+    assert draws == ([(expected, weights[:available])] if len(expected) > 1 else [])
 
 
-def test_choose_computer_turn_falls_back_when_engine_move_not_legal(monkeypatch) -> None:
+def test_beginner_picks_five_distinct_boards_on_doubles(monkeypatch) -> None:
+    game = GameState.new_game("doubles", GameMode.VS_COMPUTER, PlayerColor.BLACK)
+    game.current_dice_roll = DiceRoll(3, 3)
+    monkeypatch.setattr(main_module, "COMPUTER_RANKING_ENGINE", DummyEngine())
+
+    def draw(options, *, weights, k):
+        outcomes = set()
+        for turn in options:
+            assert len(turn.moves) == 4
+            board = game.board_state.copy()
+            for step in turn.moves:
+                board.apply_single_checker_move(step)
+            outcomes.add(board.signature())
+        assert len(options) == len(outcomes) == 5
+        return [options[-1]]
+
+    monkeypatch.setattr(main_module, "choices", draw)
+    main_module._prepare_computer_pending_turn(game)
+    assert game.pending_computer_turn is not None
+
+
+def test_expert_uses_win_probability_in_deciding_game(monkeypatch) -> None:
     game = GameState.new_game(
-        game_id="g-fallback",
-        mode=GameMode.VS_COMPUTER,
-        starting_player=PlayerColor.BLACK,
-        computer_difficulty=ComputerDifficulty.EXPERT,
+        "deciding", GameMode.VS_COMPUTER, PlayerColor.BLACK, ComputerDifficulty.EXPERT
     )
-    game.current_turn = PlayerColor.BLACK
-    game.current_dice_roll = DiceRoll(die_1=6, die_2=2)
+    game.current_dice_roll = DiceRoll(3, 1)
+    ranked = DummyEngine().rank_moves(game.board_state, game.current_dice_roll, game.current_turn)
+    first, second = ranked.candidates[:2]
+    first.evaluation.win_probability = 0.51
+    second.evaluation.win_probability = 0.56
 
-    legal = TurnMove(
-        player=PlayerColor.BLACK,
-        dice_roll=game.current_dice_roll,
-        moves=[SingleCheckerMove(player=PlayerColor.BLACK, from_bar=True, to_point=6)],
-    )
-    illegal = TurnMove(
-        player=PlayerColor.BLACK,
-        dice_roll=game.current_dice_roll,
-        moves=[SingleCheckerMove(player=PlayerColor.BLACK, from_point=1, to_point=7)],
-    )
+    def rank(**kwargs):
+        assert kwargs["win_only"] is True
+        return MoveAnalysisResult(best_move=first, candidates=[first, second])
 
-    evaluation = EvaluationResult(
-        equity=0.1,
-        win_probability=0.5,
-        gammon_win_probability=0.05,
-        backgammon_win_probability=0.005,
-        lose_probability=0.5,
-        gammon_lose_probability=0.04,
-        backgammon_lose_probability=0.004,
-    )
-    ranked = MoveAnalysisResult(
-        best_move=MoveCandidate(
-            move=illegal,
-            resulting_board=BoardState.empty(),
-            evaluation=evaluation,
-            equity=evaluation.equity,
-        ),
-        candidates=[
-            MoveCandidate(
-                move=illegal,
-                resulting_board=BoardState.empty(),
-                evaluation=evaluation,
-                equity=evaluation.equity,
-            )
-        ],
-    )
+    monkeypatch.setattr(main_module.COMPUTER_RANKING_ENGINE, "rank_moves", rank)
+    chosen = main_module._choose_computer_turn(game, [first.move, second.move])
+    assert chosen == second.move
+
+
+def test_computer_can_play_when_ranking_is_empty(monkeypatch) -> None:
+    game = GameState.new_game("fallback", GameMode.VS_COMPUTER, PlayerColor.BLACK)
+    game.current_dice_roll = DiceRoll(6, 2)
+    legal = game.board_state.generate_legal_turn_moves(game.current_turn, game.current_dice_roll)
     monkeypatch.setattr(
-        main_module.COMPUTER_RANKING_ENGINE,
-        "rank_moves",
-        lambda *_args, **_kwargs: ranked,
+        main_module.COMPUTER_RANKING_ENGINE, "rank_moves",
+        lambda **kwargs: MoveAnalysisResult(best_move=None, candidates=[]),
     )
-    monkeypatch.setattr("backend.app.main.choice", lambda options: options[0])
+    assert main_module._choose_computer_turn(game, legal) in legal
 
-    chosen = main_module._choose_computer_turn(game=game, legal_turn_moves=[legal])
-    assert chosen.moves == legal.moves
+
+@pytest.mark.parametrize("blocked", [True, False])
+def test_computer_does_not_randomize_a_forced_turn(monkeypatch, blocked) -> None:
+    game = GameState.new_game("forced", GameMode.VS_COMPUTER, PlayerColor.BLACK)
+    game.current_dice_roll = DiceRoll(2, 1)
+    game.board_state = BoardState.empty()
+    game.board_state.bar_counts[PlayerColor.BLACK] = 1
+    game.board_state.points[0] = Point(PlayerColor.WHITE, 2)
+    if blocked:
+        game.board_state.points[1] = Point(PlayerColor.WHITE, 2)
+    monkeypatch.setattr(main_module, "choices", lambda *a, **kw: pytest.fail("Forced draw"))
+    main_module._prepare_computer_pending_turn(game)
+    assert game.pending_computer_turn is not None
+    assert len(game.pending_computer_turn.moves) == (0 if blocked else 2)
 
 
 def test_create_join_lobby_creates_online_game_and_assigns_colors() -> None:

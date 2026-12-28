@@ -12,6 +12,19 @@ After the match, choose **Review mistakes** to see the board and dice just befor
 
 Computer and online opponent turns play one move at a time. Use **Skip animation** to jump ahead or **Replay last turn** before rolling to see it again. Press Space to roll when the board is ready and no control has keyboard focus. Turn off **Pause to review mistakes** in a computer match for uninterrupted play. Feedback remains in **Match review**.
 
+## Computer difficulty
+
+The computer ranks complete legal plays after rolling. Different move orders that leave the same board count as one play. Every level uses the same dice and engine ranking.
+
+| Opponent | How it chooses a play |
+| --- | --- |
+| Beginner | Equal chances among the five best plays |
+| Intermediate | 50% best, 30% second, 20% third |
+| Advanced | 80% best, 20% second |
+| Expert | Always the highest-ranked play |
+
+With fewer choices, the remaining weights keep their proportions. With two options, for example, the chance of picking the best is 50% for Beginner, 62.5% for Intermediate, 80% for Advanced and 100% for Expert. All levels take a forced play or pass when blocked.
+
 ## Checking dice and luck
 
 The results screen compares **Dice luck** and **Lost on moves** for both players. Each number adds up changes in estimated win chance, in percentage points. Suppose you had a 40% chance before rolling, the best play with your roll gave you 55%, and your actual move left you at 50%. The dice helped by 15 points and your choice cost 5. If you have to pass, the roll can hurt but the forced play costs nothing.
@@ -20,7 +33,7 @@ For each position the server compares the best achievable win chance on the actu
 
 GNU Backgammon uses the score and cube from the start of each turn and estimates match chances with the cube held fixed. Earlier saved matches without those values, and installations using the basic evaluator, show game win chances instead. The comparison excludes cube decisions. Totals can exceed 100 and may differ from the deeper move review. They estimate which factor mattered more, without establishing what would have happened with different rolls.
 
-**Level of play** is a separate rating for the match. PR equals 1,000 times average equity lost per analyzed turn. Lower is better. Advanced requires more than 8 and at most 12. Beginner means more than 25. The computer difficulty setting controls how it picks a move. Beginner randomly chooses a legal play. Advanced randomly chooses between the top two legal candidates. Intermediate and Expert currently both take the top choice.
+**Level of play** is a separate rating for the match. PR equals 1,000 times average equity lost per analyzed turn. Lower is better. Advanced requires more than 8 and at most 12. Beginner means more than 25.
 
 Choose **Dice report** by the score or **Dice** on the board rail, including in full screen. The report counts each regular roll once, even on forced passes. It shows doubles, the average sum of the two dice and counts of each face. Opening rolls appear in the log separately because each side contributes one die and ties are rerolled. Expect variation in short matches.
 

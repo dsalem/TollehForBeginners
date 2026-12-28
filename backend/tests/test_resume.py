@@ -114,7 +114,7 @@ def test_pending_computer_turn_resumes_once_with_new_clock(restart, monkeypatch,
     dice = iter([1, 2])  # Black starts.
     monkeypatch.setattr(main, "randint", lambda a, b: next(dice))
     monkeypatch.setattr(main, "monotonic", lambda: 50_000.0)
-    monkeypatch.setattr(main, "choice", lambda options: options[0])
+    monkeypatch.setattr(main, "choices", lambda options, **kwargs: options[:1])
     game_id = client.post("/games", json={"mode": "VS_COMPUTER"}).json()["game_id"]
     path = f"/games/{game_id}"
     request = client.post if trigger == "/computer/step" else client.get
@@ -126,7 +126,9 @@ def test_pending_computer_turn_resumes_once_with_new_clock(restart, monkeypatch,
 
     # A monotonic deadline from the old host must not stall the new process.
     monkeypatch.setattr(main, "monotonic", lambda: 1.0)
-    monkeypatch.setattr(main, "choice", lambda _: pytest.fail("Computer reranked a pending turn"))
+    monkeypatch.setattr(
+        main, "choices", lambda *a, **kw: pytest.fail("Computer reranked a pending turn")
+    )
     restart()
     played = client.post(f"{path}/computer/step").json()
     if played["current_turn"] == "BLACK":
