@@ -1,5 +1,6 @@
 .summary,
 .loading {
+  overflow-wrap: anywhere;
   background: #e8f0e4;
   border: 1px solid #b7cdb8;
   border-radius: 11px;

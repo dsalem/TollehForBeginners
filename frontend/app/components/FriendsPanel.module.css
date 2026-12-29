@@ -1,0 +1,110 @@
+.panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.panel h2 {
+  font-size: 22px;
+}
+
+.panel input,
+.panel select {
+  font-size: 16px;
+}
+
+.panel summary {
+  color: var(--green);
+  padding: 6px 0;
+}
+
+.panel details p {
+  font-size: 14px;
+}
+
+.profile {
+  padding: 8px 14px;
+  border: 1px solid #b7cdb8;
+  border-radius: 11px;
+  background: #e8f0e4;
+}
+
+.profile summary {
+  font-size: 14px;
+}
+
+.profile strong {
+  font-size: 18px;
+}
+
+.add {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  padding-bottom: 4px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 0;
+}
+
+.profile .row,
+.row:first-child {
+  padding: 0;
+}
+
+.row + .row,
+.history {
+  border-top: 1px solid var(--line);
+}
+
+.history {
+  padding-top: 8px;
+}
+
+.player {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+
+.player span {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--green);
+  white-space: nowrap;
+}
+
+.player small {
+  display: block;
+}
+
+.row button,
+.add button {
+  flex: none;
+  min-height: 42px;
+  width: auto;
+  font-size: 14px;
+  padding: 8px 10px;
+}
+
+.row .remove {
+  display: grid;
+  place-items: center;
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+}
+
+.row .remove:enabled:hover {
+  border-color: #d7aca2;
+  background: #fbe5d8;
+  color: #942a18;
+}

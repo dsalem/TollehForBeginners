@@ -9,6 +9,8 @@ type PlayerColor = "WHITE" | "BLACK";
 
 type Props = {
   winner: PlayerColor;
+  opponentName?: string;
+  ratingResult?: Record<PlayerColor, { before: number; after: number }> | null;
   resignation?: string;
   localPlayerColor: PlayerColor | null;
   scoreWhite: number;
@@ -31,6 +33,8 @@ type Props = {
 
 export default function GameOverBanner({
   winner,
+  opponentName,
+  ratingResult,
   resignation,
   localPlayerColor,
   scoreWhite,
@@ -78,7 +82,7 @@ export default function GameOverBanner({
   const myPerf = myColor === "WHITE" ? perfWhite : perfBlack;
   const oppPerf = oppColor === "WHITE" ? perfWhite : perfBlack;
   const myName = difficulty ? "You" : localPlayerColor ? `You (${myColor})` : "White";
-  const oppName = difficulty ? "Computer" : localPlayerColor ? `Opponent (${oppColor})` : "Black";
+  const oppName = difficulty ? "Computer" : localPlayerColor ? `${opponentName ?? "Opponent"} (${oppColor})` : "Black";
 
   const [showHelp, setShowHelp] = useState(false);
 
@@ -99,6 +103,20 @@ export default function GameOverBanner({
       <div className={`game-over-card ${headlineClass}`}>
         <div className="game-over-headline">
           {headline}
+          {ratingResult && (
+            <div className="elo-result">
+              {([myColor, oppColor] as const).map((color) => {
+                const { before, after } = ratingResult[color];
+                const delta = after - before;
+                return (
+                  <div key={color}>
+                    {color === myColor ? "You" : opponentName} · {before} → <strong>{after} Elo</strong>
+                    {" "}({delta > 0 ? "+" : ""}{delta})
+                  </div>
+                );
+              })}
+            </div>
+          )}
           {resignation && <div className="game-over-resignation">{resignation}</div>}
         </div>
         <div className="game-over-stats">

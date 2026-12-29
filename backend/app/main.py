@@ -4,7 +4,7 @@ import logging
 import os
 import subprocess
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import Enum
 from functools import lru_cache
@@ -42,7 +42,8 @@ from .engine import (
     MoveCandidate,
     create_default_engine,
 )
-from . import stats_db
+from . import accounts, ratings, stats_db
+from .accounts import CurrentUser, OptionalUser
 from . import dice as fair_dice
 from .cube import decide_cube
 from .cube_review import CubeReview, review_page
@@ -64,6 +65,10 @@ app.add_middleware(
 
 # Bring up the SQLite stats schema on boot (idempotent).
 stats_db.init_db()
+accounts.init_db()
+ratings.init_db()
+app.include_router(accounts.router)
+app.include_router(ratings.router)
 SNAPSHOTS = SnapshotStore.configured()
 _restore_lock = RLock()
 _advancing: set[str] = set()
@@ -131,6 +136,9 @@ class OnlineLobby:
     guest_player_id: str | None = None
     game_id: str | None = None
     dice_sequence: fair_dice.DiceSequence | None = None
+    host: accounts.User | None = None
+    invited_user_id: str | None = None
+    invite_deadline: float | None = None
 
 
 @dataclass
@@ -139,6 +147,8 @@ class OnlineGameSession:
     lobby_code: str
     white_player_id: str
     black_player_id: str
+    players: dict[PlayerColor, accounts.User] = field(default_factory=dict)
+    rating_result: ratings.RatingResult | None = None
 
 
 class GameBroadcastManager:
@@ -247,6 +257,7 @@ class ResignResponseRequest(ResignRequest):
 class CreateLobbyRequest(BaseModel):
     match_length: int = Field(default=1)
     dice: fair_dice.DiceRequest | None = None
+    friend_id: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 class CreateLobbyResponse(BaseModel):
@@ -307,6 +318,8 @@ class TurnMoveResponse(BaseModel):
 class GameStateResponse(BaseModel):
     game_id: str
     mode: GameMode
+    players: dict[PlayerColor, accounts.User] = Field(default_factory=dict)
+    rating_result: ratings.RatingResult | None = None
     computer_difficulty: ComputerDifficulty | None
     board_state: BoardStateResponse
     current_turn: PlayerColor
@@ -621,9 +634,12 @@ def _serialize_game_state(
     openings = [
         game.roll_index(turn, number) for number, turn in enumerate(game.opening_turns, 1)
     ]
+    session = ONLINE_GAME_SESSIONS.get(game.game_id)
     return GameStateResponse(
         game_id=game.game_id,
         mode=game.mode,
+        players=session.players if session else {},
+        rating_result=session.rating_result if session else None,
         computer_difficulty=game.computer_difficulty,
         board_state=_serialize_board_state(game.board_state),
         current_turn=game.current_turn,
@@ -666,9 +682,14 @@ _lobby_json = TypeAdapter(OnlineLobby)
 
 
 def _save_game(game: GameState) -> None:
+    session = ONLINE_GAME_SESSIONS.get(game.game_id)
+    if game.winner and session and len(session.players) == 2 and not session.rating_result:
+        session.rating_result = ratings.record_match(
+            game.game_id, session.players[PlayerColor.WHITE].id, session.players[PlayerColor.BLACK].id,
+            game.score_white, game.score_black, game.winner.value,
+        )
     if SNAPSHOTS is None:
         return
-    session = ONLINE_GAME_SESSIONS.get(game.game_id)
     state = (game, GAME_MOVE_HISTORY[game.game_id], session)
     records = {f"game:{game.game_id}": _match_json.dump_json(state)}
     if session:
@@ -722,6 +743,9 @@ def _find_lobby(code: str) -> OnlineLobby | None:
     code = code.upper()
     with _restore_lock:
         lobby = ONLINE_LOBBIES.get(code)
+        if lobby and lobby.invite_deadline is not None and lobby.invite_deadline <= monotonic():
+            del ONLINE_LOBBIES[code]
+            return None
         if lobby is None and SNAPSHOTS is not None:
             data = SNAPSHOTS.load(f"lobby:{code}")
             if data is not None:
@@ -746,7 +770,7 @@ def _generate_lobby_code() -> str:
 
 
 def _create_online_game_from_lobby(
-    lobby: OnlineLobby, guest_seed: str | None = None
+    lobby: OnlineLobby, guest_seed: str | None, guest: accounts.User | None
 ) -> OnlineGameSession:
     if lobby.guest_player_id is None:
         raise HTTPException(status_code=400, detail="Cannot create game without second player.")
@@ -771,14 +795,19 @@ def _create_online_game_from_lobby(
         white_player_id=lobby.host_player_id,
         black_player_id=lobby.guest_player_id,
     )
+    if lobby.host:
+        session.players[PlayerColor.WHITE] = lobby.host
+    if guest:
+        session.players[PlayerColor.BLACK] = guest
     ONLINE_GAME_SESSIONS[game_id] = session
     lobby.game_id = game_id
+    lobby.invite_deadline = None
     _save_game(game)
     return session
 
 
 def _require_online_player(
-    game: GameState, player_id: str | None, require_current_turn: bool = False
+    game: GameState, player_id: str | None, user: accounts.User | None, require_current_turn: bool = False
 ) -> PlayerColor:
     session = ONLINE_GAME_SESSIONS.get(game.game_id)
     if session is None:
@@ -799,6 +828,9 @@ def _require_online_player(
     else:
         raise HTTPException(status_code=403, detail="player_id is not a participant in this game.")
 
+    account = session.players.get(color)
+    if account and (not user or account.id != user.id):
+        raise HTTPException(403, "Sign in with the account that started this match.")
     if require_current_turn and color != game.current_turn:
         raise HTTPException(
             status_code=403,
@@ -1592,21 +1624,76 @@ def _claim_dice(request: fair_dice.DiceRequest | None) -> fair_dice.DiceSequence
     return sequence
 
 
+def _pending_challenges() -> list[OnlineLobby]:
+    """Caller holds _restore_lock. Discard expired invites before listing or pairing."""
+    pending = []
+    now = monotonic()
+    for lobby in list(ONLINE_LOBBIES.values()):
+        if lobby.invite_deadline is None:
+            continue
+        if lobby.invite_deadline <= now:
+            del ONLINE_LOBBIES[lobby.lobby_code]
+        else:
+            pending.append(lobby)
+    return pending
+
+
+@app.get("/social")
+def social(user: CurrentUser) -> dict:
+    """One refresh for the new-game screen, including live challenges."""
+    contacts = accounts.get_friends(user)
+    friends = {friend.id: friend for friend in contacts.friends}
+    with _restore_lock:
+        invites = [
+            {
+                "lobby_code": lobby.lobby_code,
+                "host": friends[lobby.host.id],
+                "match_length": lobby.match_length,
+            }
+            for lobby in _pending_challenges()
+            if lobby.invited_user_id == user.id and lobby.host and lobby.host.id in friends
+        ]
+    return {
+        "user": user, **contacts.model_dump(), "invites": invites,
+        "opponents": ratings.get_opponents(user),
+    }
+
+
 @app.post("/lobbies", response_model=CreateLobbyResponse, status_code=201)
-def create_lobby(request: CreateLobbyRequest | None = None) -> CreateLobbyResponse:
+def create_lobby(user: OptionalUser, request: CreateLobbyRequest | None = None) -> CreateLobbyResponse:
     request = request or CreateLobbyRequest()
     if request.match_length not in (1, 3, 5, 7, 9):
         raise HTTPException(status_code=400, detail="match_length must be one of 1,3,5,7,9.")
-    lobby_code = _generate_lobby_code()
-    host_player_id = str(uuid4())
-    ONLINE_LOBBIES[lobby_code] = OnlineLobby(
-        lobby_code=lobby_code,
-        host_player_id=host_player_id,
-        match_length=request.match_length,
-        dice_sequence=_claim_dice(request.dice),
-    )
-    if SNAPSHOTS is not None:
-        SNAPSHOTS.save({f"lobby:{lobby_code}": _lobby_json.dump_json(ONLINE_LOBBIES[lobby_code])})
+    if request.friend_id:
+        if not user:
+            raise HTTPException(401, "Sign in to challenge a friend.")
+        if not accounts.are_friends(user.id, request.friend_id):
+            raise HTTPException(403, "You can only challenge an accepted friend.")
+    with _restore_lock:
+        lobby_code = _generate_lobby_code()
+        host_player_id = str(uuid4())
+        lobby = OnlineLobby(
+            lobby_code=lobby_code,
+            host_player_id=host_player_id,
+            match_length=request.match_length,
+            dice_sequence=_claim_dice(request.dice),
+            host=user,
+            invited_user_id=request.friend_id,
+        )
+        # A challenge requires a live host. Only persist it once both players
+        # have joined. Ordinary shareable codes keep their existing lifetime.
+        if request.friend_id and user:
+            pending = _pending_challenges()
+            if any(other.host and other.host.id == request.friend_id and other.invited_user_id == user.id
+                   for other in pending):
+                raise HTTPException(409, "Your friend already challenged you. Join their invite instead.")
+            lobby.invite_deadline = monotonic() + 300
+            for previous in pending:
+                if previous.host and previous.host.id == user.id:
+                    del ONLINE_LOBBIES[previous.lobby_code]
+        elif SNAPSHOTS is not None:
+            SNAPSHOTS.save({f"lobby:{lobby_code}": _lobby_json.dump_json(lobby)})
+        ONLINE_LOBBIES[lobby_code] = lobby
     return CreateLobbyResponse(
         lobby_code=lobby_code,
         player_id=host_player_id,
@@ -1616,11 +1703,27 @@ def create_lobby(request: CreateLobbyRequest | None = None) -> CreateLobbyRespon
     )
 
 
+@app.delete("/lobbies/{lobby_code}/invite")
+def cancel_invite(lobby_code: str, user: CurrentUser) -> dict:
+    with _restore_lock:
+        lobby = _find_lobby(lobby_code)
+        if not lobby or not lobby.invited_user_id or not lobby.host:
+            raise HTTPException(404, "This challenge is no longer available.")
+        if user.id not in (lobby.host.id, lobby.invited_user_id):
+            raise HTTPException(403, "This challenge is for another player.")
+        if lobby.game_id:
+            raise HTTPException(409, "This match has already started.")
+        del ONLINE_LOBBIES[lobby.lobby_code]
+    return {"ok": True}
+
+
 @app.get("/lobbies/{lobby_code}", response_model=LobbyStatusResponse)
-def get_lobby_status(lobby_code: str) -> LobbyStatusResponse:
+def get_lobby_status(lobby_code: str, user: OptionalUser) -> LobbyStatusResponse:
     lobby = _find_lobby(lobby_code)
     if lobby is None:
         raise HTTPException(status_code=404, detail="Lobby not found.")
+    if lobby.invited_user_id and (not user or not lobby.host or user.id not in (lobby.host.id, lobby.invited_user_id)):
+        raise HTTPException(403, "This challenge is for another player.")
 
     game_ready = lobby.game_id is not None
     seed = lobby.dice_sequence
@@ -1637,44 +1740,50 @@ def get_lobby_status(lobby_code: str) -> LobbyStatusResponse:
 
 
 @app.post("/lobbies/{lobby_code}/join", response_model=JoinLobbyResponse)
-async def join_lobby(lobby_code: str, request: JoinLobbyRequest | None = None) -> JoinLobbyResponse:
+def join_lobby(
+    lobby_code: str, user: OptionalUser, request: JoinLobbyRequest | None = None
+) -> JoinLobbyResponse:
+    # The last available seat and cancellation must be mutually exclusive.
+    with _restore_lock:
+        return _join_lobby(lobby_code, user, request or JoinLobbyRequest())
+
+
+def _join_lobby(
+    lobby_code: str, user: accounts.User | None, request: JoinLobbyRequest
+) -> JoinLobbyResponse:
     lobby = _find_lobby(lobby_code)
     if lobby is None:
         raise HTTPException(status_code=404, detail="Lobby not found.")
 
-    request = request or JoinLobbyRequest()
     existing_player_id = request.player_id
 
-    if existing_player_id == lobby.host_player_id:
+    if existing_player_id and existing_player_id in (lobby.host_player_id, lobby.guest_player_id):
         if lobby.game_id is None:
             raise HTTPException(
                 status_code=400,
                 detail="Lobby is waiting for opponent. Share the code with a second player.",
             )
+        game = _get_game_or_404(lobby.game_id)
         return JoinLobbyResponse(
             lobby_code=lobby.lobby_code,
             game_id=lobby.game_id,
-            player_id=lobby.host_player_id,
-            player_color=PlayerColor.WHITE,
-            status="JOINED",
-        )
-
-    if existing_player_id is not None and existing_player_id == lobby.guest_player_id:
-        if lobby.game_id is None:
-            raise HTTPException(status_code=400, detail="Game is still being prepared.")
-        return JoinLobbyResponse(
-            lobby_code=lobby.lobby_code,
-            game_id=lobby.game_id,
-            player_id=lobby.guest_player_id,
-            player_color=PlayerColor.BLACK,
+            player_id=existing_player_id,
+            player_color=_require_online_player(game, existing_player_id, user),
             status="JOINED",
         )
 
     if lobby.guest_player_id is None:
+        if lobby.host and user and lobby.host.id == user.id:
+            raise HTTPException(409, "You cannot play against your own account.")
+        if lobby.invited_user_id:
+            if not user or user.id != lobby.invited_user_id:
+                raise HTTPException(403, "Only the invited friend can join this match.")
+            if not lobby.host or not accounts.are_friends(lobby.host.id, user.id):
+                raise HTTPException(403, "You are no longer friends with this player.")
         if lobby.dice_sequence and not request.guest_seed:
             raise HTTPException(409, "Refresh your game to join this lobby with verified dice.")
         lobby.guest_player_id = str(uuid4())
-        session = _create_online_game_from_lobby(lobby, request.guest_seed)
+        session = _create_online_game_from_lobby(lobby, request.guest_seed, user)
         return JoinLobbyResponse(
             lobby_code=lobby.lobby_code,
             game_id=session.game_id,
@@ -1728,11 +1837,11 @@ def _resolve_cube(game: GameState, action: str) -> None:
 
 @app.post("/games/{game_id}/cube/offer", response_model=GameStateResponse)
 async def offer_double(
-    game_id: str, request: CubeActionRequest, player_id: str | None = None
+    game_id: str, request: CubeActionRequest, user: OptionalUser, player_id: str | None = None
 ) -> GameStateResponse:
     game = _get_game_or_404(game_id)
     if game.mode == GameMode.ONLINE_MULTIPLAYER:
-        _require_online_player(game, player_id, require_current_turn=True)
+        _require_online_player(game, player_id, user, require_current_turn=True)
     if game.mode == GameMode.VS_COMPUTER and request.player == COMPUTER_PLAYER:
         raise HTTPException(status_code=403, detail="The computer controls its own cube.")
     reason = game.cube_block_reason(request.player)
@@ -1759,7 +1868,7 @@ async def offer_double(
 
 @app.post("/games/{game_id}/cube/respond", response_model=GameStateResponse)
 async def respond_double(
-    game_id: str, request: CubeActionRequest, player_id: str | None = None
+    game_id: str, request: CubeActionRequest, user: OptionalUser, player_id: str | None = None
 ) -> GameStateResponse:
     game = _get_game_or_404(game_id)
     if game.mode == GameMode.VS_COMPUTER and request.player == COMPUTER_PLAYER:
@@ -1770,7 +1879,7 @@ async def respond_double(
         raise HTTPException(status_code=400, detail="action must be 'accept' or 'reject'.")
     offering_player = game.cube_offered_by
     responding_player = BoardState.opponent(offering_player)
-    if game.mode == GameMode.ONLINE_MULTIPLAYER and _require_online_player(game, player_id) != responding_player:
+    if game.mode == GameMode.ONLINE_MULTIPLAYER and _require_online_player(game, player_id, user) != responding_player:
         raise HTTPException(status_code=403, detail="Only the opponent may respond.")
     if request.player != responding_player:
         raise HTTPException(status_code=400, detail="Only opponent may respond to cube offer.")
@@ -1813,11 +1922,11 @@ def _accept_resignation(game: GameState, offer: Resignation) -> None:
 
 @app.post("/games/{game_id}/resign/offer", response_model=GameStateResponse)
 async def offer_resignation(
-    game_id: str, request: ResignRequest, player_id: str | None = None
+    game_id: str, request: ResignRequest, user: OptionalUser, player_id: str | None = None
 ) -> GameStateResponse:
     game = _get_game_or_404(game_id)
     if game.mode == GameMode.ONLINE_MULTIPLAYER:
-        if _require_online_player(game, player_id, require_current_turn=True) != request.player:
+        if _require_online_player(game, player_id, user, require_current_turn=True) != request.player:
             raise HTTPException(status_code=403, detail="You can only resign your own game.")
     if game.mode == GameMode.VS_COMPUTER and request.player == COMPUTER_PLAYER:
         raise HTTPException(status_code=403, detail="You cannot resign for the computer.")
@@ -1859,14 +1968,14 @@ async def offer_resignation(
 
 @app.post("/games/{game_id}/resign/respond", response_model=GameStateResponse)
 async def respond_resignation(
-    game_id: str, request: ResignResponseRequest, player_id: str | None = None
+    game_id: str, request: ResignResponseRequest, user: OptionalUser, player_id: str | None = None
 ) -> GameStateResponse:
     game = _get_game_or_404(game_id)
     offer = game.resignation_offer
     if not offer:
         raise HTTPException(status_code=400, detail="No pending resignation.")
     opponent = BoardState.opponent(offer.player)
-    if game.mode == GameMode.ONLINE_MULTIPLAYER and _require_online_player(game, player_id) != opponent:
+    if game.mode == GameMode.ONLINE_MULTIPLAYER and _require_online_player(game, player_id, user) != opponent:
         raise HTTPException(status_code=403, detail="Only the opponent may respond.")
     if request.player != opponent:
         raise HTTPException(status_code=400, detail="Only the opponent may respond.")
@@ -1892,7 +2001,7 @@ def get_game(game_id: str) -> GameStateResponse:
 
 
 @app.post("/games/{game_id}/roll", response_model=RollDiceResponse)
-async def roll_dice(game_id: str, player_id: str | None = None) -> RollDiceResponse:
+async def roll_dice(game_id: str, user: OptionalUser, player_id: str | None = None) -> RollDiceResponse:
     game = _get_game_or_404(game_id)
 
     if game.winner is not None:
@@ -1907,7 +2016,7 @@ async def roll_dice(game_id: str, player_id: str | None = None) -> RollDiceRespo
             detail="Computer rolls automatically during its turn.",
         )
     if game.mode == GameMode.ONLINE_MULTIPLAYER:
-        _require_online_player(game, player_id=player_id, require_current_turn=True)
+        _require_online_player(game, player_id, user, require_current_turn=True)
     if game.current_dice_roll is not None:
         raise HTTPException(
             status_code=400,
@@ -1933,7 +2042,7 @@ async def roll_dice(game_id: str, player_id: str | None = None) -> RollDiceRespo
 
 @app.post("/games/{game_id}/move", response_model=GameStateResponse)
 async def apply_turn_move(
-    game_id: str, turn_move: TurnMoveModel, player_id: str | None = None
+    game_id: str, turn_move: TurnMoveModel, user: OptionalUser, player_id: str | None = None
 ) -> GameStateResponse:
     game = _get_game_or_404(game_id)
 
@@ -1960,7 +2069,7 @@ async def apply_turn_move(
         )
     if game.mode == GameMode.ONLINE_MULTIPLAYER:
         player_color = _require_online_player(
-            game, player_id=player_id, require_current_turn=True
+            game, player_id, user, require_current_turn=True
         )
         if turn_move.player != player_color:
             raise HTTPException(
@@ -2188,6 +2297,9 @@ def analyze_game_position(
     game_id: str, request: AnalyzePositionRequest | None = None
 ) -> MoveAnalysisResponse:
     game = _get_game_or_404(game_id)
+    session = ONLINE_GAME_SESSIONS.get(game_id)
+    if not game.winner and session and len(session.players) == 2:
+        raise HTTPException(403, "Hints are unavailable during rated matches.")
     request = request or AnalyzePositionRequest()
 
     player = request.player or game.current_turn

@@ -16,3 +16,11 @@ services:
     container_name: backgammon-backend
     ports:
       - "8000:8000"
+    environment:
+      TOLLEH_STATS_DB: /data/stats.db
+      TOLLEH_DATA_DIR: /data
+    volumes:
+      - tolleh-data:/data
+
+volumes:
+  tolleh-data:

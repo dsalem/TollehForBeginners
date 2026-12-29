@@ -45,6 +45,8 @@ import {
 } from "./lib/turnPlayback";
 import RollButton from "./components/RollButton";
 import { matchStorage, type SavedMatch } from "./lib/savedMatch";
+import { useSocial, type User } from "./lib/useSocial";
+import { loadDifficulty, saveDifficulty, type ComputerDifficulty } from "./lib/difficulty";
 import {
   defaultStats,
   loadStats,
@@ -55,7 +57,6 @@ import {
 } from "./lib/stats";
 
 type GameMode = "LOCAL" | "VS_COMPUTER" | "ONLINE_MULTIPLAYER";
-type ComputerDifficulty = "BEGINNER" | "INTERMEDIATE" | "ADVANCED" | "EXPERT";
 type ComputerTurnPhase = "IDLE" | "ROLLING" | "THINKING" | "MOVED";
 
 type EvaluationResultResponse = {
@@ -117,6 +118,8 @@ type PostMoveAnalysisResponse = {
 
 type GameStateResponse = {
   game_id: string;
+  players?: Partial<Record<PlayerColor, User>>;
+  rating_result?: Record<PlayerColor, { before: number; after: number }> | null;
   dice_proof?: DiceProof | null;
   opening_turns?: number[];
   mode: GameMode;
@@ -481,7 +484,9 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
     }
     const error = new Error(extractErrorMessage(body?.detail ?? body)) as Error & {
       detail?: unknown;
+      status: number;
     };
+    error.status = response.status;
     error.detail = body?.detail ?? body;
     throw error;
   }
@@ -587,12 +592,16 @@ export default function Home() {
     setReplay(null);
   }, [postMoveFeedback]);
   const [computerDifficulty, setComputerDifficulty] = useState<ComputerDifficulty>("BEGINNER");
+  useEffect(() => { setComputerDifficulty(loadDifficulty()); }, []);
   const [matchLength, setMatchLength] = useState<1 | 3 | 5 | 7 | 9>(1);
   const [joinCodeInput, setJoinCodeInput] = useState("");
   const [onlineLobbyCode, setOnlineLobbyCode] = useState<string | null>(null);
   const [onlinePlayerId, setOnlinePlayerId] = useState<string | null>(null);
   const [onlinePlayerColor, setOnlinePlayerColor] = useState<PlayerColor | null>(null);
   const [isWaitingForOnlineOpponent, setIsWaitingForOnlineOpponent] = useState(false);
+  const [challenged, setChallenged] = useState<User | null>(null);
+  const social = useSocial(API_BASE_URL, apiRequest, !game && !isWaitingForOnlineOpponent);
+  const onlineRequest = social.online;
   const [resume, setResume] = useState<SavedMatch | null>(null);
   useEffect(() => {
     if (game) {
@@ -634,7 +643,7 @@ export default function Home() {
     });
   }, [game?.game_id, game?.winner, game?.mode, onlinePlayerColor]);
   const handleResetStats = () => {
-    if (typeof window !== "undefined" && !window.confirm("Reset your win/loss record?")) {
+    if (typeof window !== "undefined" && !window.confirm("Reset the record on this device? Your Elo and opponent records will stay the same.")) {
       return;
     }
     setGameStats(resetStats());
@@ -750,6 +759,8 @@ export default function Home() {
     [shouldHideNextRollDuringReview, currentDice, effectiveDiceOrder],
   );
   const isOnlineGame = game?.mode === "ONLINE_MULTIPLAYER";
+  const isRated = !!(game?.players?.WHITE && game.players.BLACK);
+  const playRequest = isOnlineGame ? onlineRequest : apiRequest;
   const isOnlineMyTurn =
     !isOnlineGame || (onlinePlayerColor !== null && game.current_turn === onlinePlayerColor);
   const isComputerTurnActive = !watching && canStepComputer(game);
@@ -1002,6 +1013,7 @@ export default function Home() {
 
   const resetOnlineSession = () => {
     hostStart.current = null;
+    setChallenged(null);
     setOnlineLobbyCode(null);
     setOnlinePlayerId(null);
     setOnlinePlayerColor(null);
@@ -1022,6 +1034,10 @@ export default function Home() {
         throw new Error("Couldn’t restore this match.");
       }
       if (resume.online) {
+        const seat = restored.players?.[resume.online.color];
+        if (seat && social.user?.id !== seat.id) {
+          throw new Error(`Sign in as @${seat.username} under Friends to resume this match.`);
+        }
         setOnlinePlayerId(resume.online.playerId);
         setOnlinePlayerColor(resume.online.color);
         setOnlineLobbyCode(resume.online.lobbyCode);
@@ -1136,7 +1152,7 @@ export default function Home() {
     await handleCreateGame("VS_COMPUTER", computerDifficulty);
   };
 
-  const handleCreateOnlineLobby = async () => {
+  const handleCreateOnlineLobby = async (friend?: User) => {
     setIsBusy(true);
     setError(null);
     setLegalMoveHints([]);
@@ -1150,11 +1166,12 @@ export default function Home() {
 
     try {
       const start = await prepareDice();
-      const created = await apiRequest<CreateLobbyResponse>("/lobbies", {
+      const created = await onlineRequest<CreateLobbyResponse>("/lobbies", {
         method: "POST",
-        body: JSON.stringify({ match_length: matchLength, dice: start }),
+        body: JSON.stringify({ match_length: matchLength, dice: start, friend_id: friend?.id }),
       });
       hostStart.current = start;
+      setChallenged(friend ?? null);
       setOnlineLobbyCode(created.lobby_code);
       setOnlinePlayerId(created.player_id);
       setOnlinePlayerColor(created.player_color);
@@ -1168,8 +1185,8 @@ export default function Home() {
     }
   };
 
-  const handleJoinOnlineLobby = async () => {
-    const code = joinCodeInput.trim().toUpperCase();
+  const handleJoinOnlineLobby = async (inviteCode?: string) => {
+    const code = inviteCode ?? joinCodeInput.trim().toUpperCase();
     if (!code) {
       setError("Enter a game code to join.");
       return;
@@ -1186,9 +1203,9 @@ export default function Home() {
 
     try {
       const existing = onlinePlayerId && onlineLobbyCode === code;
-      const lobby = existing ? null : await apiRequest<LobbyStatusResponse>(`/lobbies/${code}`);
+      const lobby = existing ? null : await onlineRequest<LobbyStatusResponse>(`/lobbies/${code}`);
       const guestSeed = lobby?.dice ? deviceSeed() : undefined;
-      const joined = await apiRequest<JoinLobbyResponse>(`/lobbies/${code}/join`, {
+      const joined = await onlineRequest<JoinLobbyResponse>(`/lobbies/${code}/join`, {
         method: "POST",
         body: JSON.stringify(
           existing ? { player_id: onlinePlayerId } : {guest_seed: guestSeed},
@@ -1255,7 +1272,7 @@ export default function Home() {
           ? `/games/${game.game_id}/roll?player_id=${encodeURIComponent(onlinePlayerId ?? "")}`
           : `/games/${game.game_id}/roll`;
       try {
-        const roll = await apiRequest<{ dice_roll: DiceRoll; player: PlayerColor }>(rollPath, {
+        const roll = await playRequest<{ dice_roll: DiceRoll; player: PlayerColor }>(rollPath, {
           method: "POST",
         });
         setGame((previous) =>
@@ -1286,7 +1303,7 @@ export default function Home() {
     const responding = accept !== undefined;
     setIsBusy(true);
     try {
-      const updated = await apiRequest<GameStateResponse>(
+      const updated = await playRequest<GameStateResponse>(
         `/games/${game.game_id}/resign/${responding ? "respond" : "offer"}${participant}`,
         {
           method: "POST",
@@ -1312,7 +1329,7 @@ export default function Home() {
     setError(null);
     try {
       const path = `/games/${game.game_id}/cube/offer${participant}`;
-      const updated = await apiRequest<GameStateResponse>(path, {
+      const updated = await playRequest<GameStateResponse>(path, {
         method: "POST",
         body: JSON.stringify({ player: game.current_turn }),
       });
@@ -1330,7 +1347,7 @@ export default function Home() {
     setIsBusy(true);
     setError(null);
     try {
-      const updated = await apiRequest<GameStateResponse>(
+      const updated = await playRequest<GameStateResponse>(
         `/games/${game.game_id}/cube/respond${participant}`,
         {
           method: "POST",
@@ -1581,7 +1598,7 @@ export default function Home() {
         game.mode === "ONLINE_MULTIPLAYER"
           ? `/games/${game.game_id}/move?player_id=${encodeURIComponent(onlinePlayerId ?? "")}`
           : `/games/${game.game_id}/move`;
-      const updated = await apiRequest<GameStateResponse>(movePath, {
+      const updated = await playRequest<GameStateResponse>(movePath, {
         method: "POST",
         body: JSON.stringify(payload),
       });
@@ -1772,13 +1789,13 @@ export default function Home() {
       if (polling) return;
       polling = true;
       try {
-        const status = await apiRequest<LobbyStatusResponse>(`/lobbies/${onlineLobbyCode}`);
+        const status = await onlineRequest<LobbyStatusResponse>(`/lobbies/${onlineLobbyCode}`);
         if (!cancelled) setError(null);
         if (cancelled || !status.game_id) {
           return;
         }
 
-        const joinResult = await apiRequest<JoinLobbyResponse>(`/lobbies/${onlineLobbyCode}/join`, {
+        const joinResult = await onlineRequest<JoinLobbyResponse>(`/lobbies/${onlineLobbyCode}/join`, {
           method: "POST",
           body: JSON.stringify({ player_id: onlinePlayerId }),
         });
@@ -1798,8 +1815,16 @@ export default function Home() {
         setOnlinePlayerId(joinResult.player_id);
         setOnlinePlayerColor(joinResult.player_color);
         setIsWaitingForOnlineOpponent(false);
-      } catch {
-        if (!cancelled) setError("Couldn’t check the lobby. Retrying…");
+      } catch (e) {
+        if (cancelled) return;
+        const status = (e as { status?: number }).status;
+        if (status === 404 || status === 401 || status === 403) {
+          resetOnlineSession();
+          setError(status === 404 && challenged ? "Challenge declined or expired."
+            : e instanceof Error ? e.message : "Lobby unavailable.");
+        } else {
+          setError("Couldn’t check the lobby. Retrying…");
+        }
       } finally {
         polling = false;
       }
@@ -1809,7 +1834,7 @@ export default function Home() {
       cancelled = true;
       window.clearInterval(interval);
     };
-  }, [game, isWaitingForOnlineOpponent, onlineLobbyCode, onlinePlayerId, ledger]);
+  }, [game, isWaitingForOnlineOpponent, onlineLobbyCode, onlinePlayerId, ledger, onlineRequest, challenged]);
 
   useEffect(() => {
     if (!game || game.mode !== "ONLINE_MULTIPLAYER" || game.winner) {
@@ -2080,13 +2105,7 @@ export default function Home() {
     canTap && (!flight || flight.reverse === true) && Boolean(draftSteps.length || selectedSource);
   const canHint =
     canAct && legalReady && !isDraftComplete && !isForcedPassTurn && game?.mode === "VS_COMPUTER";
-  const leave = () => {
-    if (
-      isBusy ||
-      (game && !game.winner && !window.confirm("Leave this match and return to setup?"))
-    )
-      return;
-    if (game) savedMatch.forget(game.game_id);
+  const returnToSetup = () => {
     setReportOpen(false);
     setGame(null);
     setReviewScope(null);
@@ -2098,6 +2117,35 @@ export default function Home() {
     resetMoveBuilder();
     resetOnlineSession();
     setError(null);
+  };
+  const leave = () => {
+    if (isBusy || (game && !game.winner && !window.confirm("Leave this match and return to setup?"))) return;
+    if (game) savedMatch.forget(game.game_id);
+    returnToSetup();
+  };
+  const seat = onlinePlayerColor && game?.players?.[onlinePlayerColor];
+  useEffect(() => {
+    // A session can expire mid-match or be signed out from another tab.
+    // Keep the saved seat so its owner can sign in again and resume.
+    if (!isBusy && seat && !game?.winner && seat.id !== social.user?.id) {
+      returnToSetup();
+      setError(`Sign in as @${seat.username} under Friends to resume this match.`);
+    }
+  }, [seat, game?.winner, social.user?.id, isBusy]);
+  const cancelWaiting = async () => {
+    if (!challenged) return leave();
+    setIsBusy(true);
+    try {
+      await onlineRequest(`/lobbies/${onlineLobbyCode}/invite`, { method: "DELETE" });
+      resetOnlineSession();
+      setError(null);
+    } catch (e) {
+      // If acceptance won the race, polling will take us into the match.
+      if ((e as { status?: number }).status === 404) resetOnlineSession();
+      else setError(e instanceof Error ? e.message : "Couldn’t cancel the challenge.");
+    } finally {
+      setIsBusy(false);
+    }
   };
   const closeReview = () => {
     cubeReview.select(null);
@@ -2125,7 +2173,11 @@ export default function Home() {
   };
   const playerName = (color: PlayerColor) => {
     if (game?.mode === "VS_COMPUTER") return color === "WHITE" ? "You" : "Computer";
-    if (isOnlineGame) return color === onlinePlayerColor ? "You" : "Opponent";
+    if (isOnlineGame) {
+      if (color === onlinePlayerColor) return "You";
+      const player = game?.players?.[color];
+      return player ? "@" + player.username : "Opponent";
+    }
     return color === "WHITE" ? "White" : "Black";
   };
   const reviewPlayer = game?.mode === "VS_COMPUTER" ? "WHITE" : isOnlineGame ? onlinePlayerColor : null;
@@ -2229,16 +2281,23 @@ export default function Home() {
       </dialog>
       {!game ? (
         <StartGameOverlay
+          social={social}
+          challenged={challenged}
+          onInvite={handleCreateOnlineLobby}
+          onAcceptInvite={handleJoinOnlineLobby}
           error={error}
           onResume={resume ? handleResume : undefined}
           clearError={() => setError(null)}
           waitingCode={isWaitingForOnlineOpponent ? onlineLobbyCode : null}
-          onCancel={leave}
+          onCancel={cancelWaiting}
           isBusy={isBusy}
           matchLength={matchLength}
           setMatchLength={setMatchLength}
           computerDifficulty={computerDifficulty}
-          setComputerDifficulty={setComputerDifficulty}
+          setComputerDifficulty={(level) => {
+            setComputerDifficulty(level);
+            saveDifficulty(level);
+          }}
           joinCodeInput={joinCodeInput}
           setJoinCodeInput={setJoinCodeInput}
           onPlayComputer={handleNewVsComputerGame}
@@ -2254,7 +2313,13 @@ export default function Home() {
             {(["WHITE", "BLACK"] as const).map((color) => (
               <div key={color} className={activePlayer === color ? "on-turn" : ""}>
                 <i className={color} />
-                {playerName(color)} {!reviewedEntry && <b>{(cubeDecision ?? game).score[color]}</b>}
+                <span>
+                  {playerName(color)}
+                  {isRated && <small className="player-elo">
+                    {game.rating_result?.[color].after ?? game.players?.[color]?.rating} Elo
+                  </small>}
+                </span>
+                {!reviewedEntry && <b>{(cubeDecision ?? game).score[color]}</b>}
                 <small>{pipCounts?.[color]} {pipCounts?.[color] === 1 ? "pip" : "pips"}</small>
               </div>
             ))}
@@ -2275,7 +2340,7 @@ export default function Home() {
             <span className="mode-name">
               {game.mode === "VS_COMPUTER"
                 ? game.computer_difficulty?.toLowerCase()
-                : isOnlineGame
+                : isRated ? "Rated online" : isOnlineGame
                   ? `Online · ${onlineLobbyCode}`
                   : "Local"}
             </span>
@@ -2467,6 +2532,8 @@ export default function Home() {
                     return (
                       <GameOverBanner
                         winner={game.winner}
+                        opponentName={onlinePlayerColor ? playerName(opponent(onlinePlayerColor)) : undefined}
+                        ratingResult={game.rating_result}
                         resignation={lastResignation && lastResignation.game_number === game.opening_turns?.length
                           ? `${playerName(lastResignation.player)} resigned a ${lastResignation.multiplier === 1 ? "single" : "gammon"} · ${playerName(game.winner)} +${lastResignation.points}`
                           : undefined}
@@ -2527,7 +2594,7 @@ export default function Home() {
                   {watching
                     ? game.mode === "VS_COMPUTER"
                       ? "Computer moves"
-                      : "Opponent moves"
+                      : `${onlinePlayerColor ? playerName(opponent(onlinePlayerColor)) : "Opponent"} moves`
                     : game.winner
                       ? "Match over"
                       : hasBetterPostMove
@@ -2539,7 +2606,7 @@ export default function Home() {
                           : isComputerTurnActive
                             ? "Computer’s turn"
                             : !isOnlineMyTurn
-                              ? "Opponent’s turn"
+                              ? playerName(game.current_turn) + "’s turn"
                               : game.mode === "LOCAL"
                                 ? playerName(game.current_turn) + "’s turn"
                                 : "Your turn"}

@@ -14,6 +14,17 @@ After the match, choose **Review mistakes** to see the board and dice just befor
 
 Computer and online opponent turns play one move at a time. Use **Skip animation** to jump ahead or **Replay last turn** before rolling to see it again. Press Space to roll when the board is ready and no control has keyboard focus. Turn off **Pause to review mistakes** in a computer match for uninterrupted play. Feedback remains in **Match review**.
 
+## Friends and rated matches
+
+1. Open **Friends & ratings** on the new game screen. Choose **Create account** or sign in. You can still play as a guest. Usernames use 3–20 letters (A–Z), digits or underscores and ignore capitalization. Save your password because there is no password reset. Sign-in lasts up to 30 days. Sign out on shared devices.
+2. Enter a friend's username and choose **Add friend**. They can accept the request under **Friends & ratings**. Both players then see each other on their friend lists.
+3. Choose the match length and **Challenge**. Keep the waiting tab open. Only the invited player can join. The invite appears on their new game screen and in **Friends** for five minutes. They can join directly or decline. You can cancel before they join.
+4. After the match, check the change in both ratings. **Friends** shows your wins, losses and cumulative points against each friend, with your points first. Open **All opponents** to see everyone you've played in a rated match. You can add an opponent there even if you originally played by code.
+
+Every account starts at 1,200 Elo. A completed online match between two signed-in players counts once, including matches started with a code. The server uses Elo with K = 32. At equal ratings, the winner gains 16 and the loser loses 16. An upset is worth more. A gammon affects match points, while the final match winner determines Elo. Individual games within a match, unfinished matches, guest games, computer games and local games do not change Elo.
+
+The **Device record** still counts matches on this browser. Resetting it leaves account ratings and opponent records intact. The separate performance rating (PR) in match review measures checker play.
+
 ## Resigning a game
 
 On your turn, choose **Menu → Resign game** or use **Resign game** in the turn panel. A single gives your opponent the current cube value. A double (gammon) gives twice that value. Only a single is offered once you’ve borne off a checker or a single would decide the match.
@@ -45,6 +56,8 @@ Each percentage is the estimated chance of winning the match for the player deci
 The game records only legal opportunities. Opening rolls, the Crawford game and turns when a player cannot double are skipped. Matches started before cube history was saved may have only a partial review.
 
 ## Computer difficulty
+
+The browser remembers your last **Opponent level** selection, even after you reload or sign out. A new browser or one with storage disabled starts at Beginner.
 
 The computer ranks complete legal plays after rolling. Different move orders that leave the same board count as one play. Every level uses the same dice and engine ranking.
 
@@ -141,6 +154,8 @@ From repository root:
 docker compose up --build
 ```
 
+The `tolleh-data` volume keeps accounts, results and match snapshots when the backend container is replaced.
+
 Services:
 - Frontend: [http://localhost:3000](http://localhost:3000)
 - Backend: [http://localhost:8000](http://localhost:8000)
@@ -169,7 +184,7 @@ With Node 22.6 or later, run the checker playback and saved match tests from the
 The frontend runs on Vercel. The Python game server runs independently on Railway. Keep a single replica and one Uvicorn worker so online players share the same board and WebSocket connections.
 
 - Deploy `backend/` as the Railway service root using its Dockerfile. The image tests the native GNU Backgammon engine while building. The server listens on `PORT` (default 8000). Set the health check to `/health` and enable sleeping when idle.
-- Attach a persistent volume at `/data` and set `TOLLEH_STATS_DB=/data/stats.db`. Match storage uses Railway’s volume mount path automatically. Use `TOLLEH_DATA_DIR` to select a different match storage directory or test persistence locally.
+- Attach a persistent volume at `/data` and set `TOLLEH_STATS_DB=/data/stats.db`. The API creates tables for accounts, sessions, friends and results in this SQLite file on startup. Keep it on persistent storage and include it in backups. Match snapshots use Railway’s volume mount path automatically. Use `TOLLEH_DATA_DIR` to select a different match storage directory or test persistence locally.
 - Set Vercel’s production `NEXT_PUBLIC_API_BASE_URL` to the service’s public HTTPS origin and rebuild when it changes. The browser derives the secure WebSocket address from the same origin.
 - After closing a tab, open the same site in the same browser and choose **Resume match**. This restores the latest saved match, including a committed roll. Unsubmitted checker moves and waiting room invitations are not restored on the phone. Choosing **New game** and confirming that you want to leave removes the resume option. Disk snapshots expire seven days after the last saved action.
 
@@ -178,6 +193,6 @@ If a Railway trial ends and the service stops, select **Free** on [Railway’s P
 ## Runtime notes
 
 - Set `NEXT_PUBLIC_API_BASE_URL` before starting or building the frontend to use a different API. For a phone or second computer, use a server address reachable from that device.
-- Without a configured match storage directory or Railway volume, games and lobbies live only in the API process and are lost on restart.
+- Without a configured match storage directory or Railway volume, games and lobbies live only in the API process and are lost on restart. Pending friend challenges always expire on restart. Once joined, these matches use the same snapshots as code matches. A signed-in player needs the original account and saved browser seat to resume.
 - The default Python dependencies include the built-in heuristic evaluator. When `gnubg_nn` is installed in the backend environment, ranking uses GNU Backgammon in an isolated process. A failed search falls back to the heuristic. `TOLLEH_ANALYSIS_PLIES` defaults to 2 for the native shortlist. Pruned moves use static scores. The computer uses a separate 1-ply search for ranked play.
 - The client requests `GET /games/{id}/legal-moves?compact=true` for source/destination pairs. A null source means the bar and a null destination means bearing off. Omitting the parameter preserves the full response format. Online cube offers and replies require the participant's `player_id`, like rolls and moves.

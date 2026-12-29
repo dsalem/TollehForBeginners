@@ -2,8 +2,9 @@
 
 import { useState } from "react";
 import TableIllustration from "./TableIllustration";
-
-type ComputerDifficulty = "BEGINNER" | "INTERMEDIATE" | "ADVANCED" | "EXPERT";
+import FriendsPanel from "./FriendsPanel";
+import type { Social, User } from "../lib/useSocial";
+import type { ComputerDifficulty } from "../lib/difficulty";
 
 type GameStats = {
   vsComputer: { wins: number; losses: number };
@@ -12,6 +13,10 @@ type GameStats = {
 };
 
 type Props = {
+  social: Social;
+  challenged: User | null;
+  onInvite: (friend: User) => void;
+  onAcceptInvite: (code: string) => void;
   isBusy: boolean;
   error: string | null;
   clearError: () => void;
@@ -33,6 +38,10 @@ type Props = {
 };
 
 export default function StartGameOverlay({
+  social,
+  challenged,
+  onInvite,
+  onAcceptInvite,
   isBusy,
   error,
   clearError,
@@ -53,7 +62,16 @@ export default function StartGameOverlay({
   onResetStats,
 }: Props) {
   const [mode, setMode] = useState("Computer");
+  const [showFriends, setShowFriends] = useState(false);
   const [copied, setCopied] = useState(false);
+  const invite = social.invites[0];
+  const requests = social.incoming.length;
+  const switchView = () => {
+    setShowFriends(!showFriends);
+    clearError();
+    social.clearError();
+    window.scrollTo(0, 0);
+  };
   const code = joinCodeInput.trim();
   const labels = {
     BEGINNER: "Picks at random from the five best plays, with equal chances.",
@@ -72,7 +90,17 @@ export default function StartGameOverlay({
     <div className="welcome">
       <TableIllustration />
       <section className="setup paper">
-        {waitingCode ? (
+        {waitingCode && challenged ? (
+          <>
+            <span className="eyebrow">Rated match · First to {matchLength}</span>
+            <h1>Challenge sent</h1>
+            <p role="status">
+              Waiting for <strong>@{challenged.username}</strong> to join. Keep this tab open.
+              The invite expires after five minutes.
+            </p>
+            <button disabled={isBusy} onClick={onCancel}>Cancel challenge</button>
+          </>
+        ) : waitingCode ? (
           <>
             <span className="eyebrow">Online match</span>
             <h1>Invite a friend</h1>
@@ -100,11 +128,34 @@ export default function StartGameOverlay({
               Stop waiting
             </button>
           </>
+        ) : showFriends ? (
+          <>
+            <div className="setup-title">
+              <h1>Friends</h1>
+              <button disabled={isBusy || social.busy} onClick={switchView}>← New game</button>
+            </div>
+            <FriendsPanel
+              social={social}
+              isBusy={isBusy}
+              matchLength={matchLength}
+              setMatchLength={setMatchLength}
+              onInvite={onInvite}
+              onJoin={onAcceptInvite}
+            />
+          </>
         ) : (
           <>
             <h1>New game</h1>
+            {invite && (
+              <div className="challenge-notice" role="status">
+                <p><strong>@{invite.host.username}</strong> challenged you to a match.
+                  {" "}First to {invite.match_length}.</p>
+                <button disabled={isBusy} onClick={() => onAcceptInvite(invite.lobby_code)}>Join</button>
+                <button disabled={isBusy} onClick={switchView}>Invites</button>
+              </div>
+            )}
             {onResume && (
-              <button disabled={isBusy} onClick={onResume}>
+              <button disabled={isBusy || social.loading} onClick={onResume}>
                 Resume match
               </button>
             )}
@@ -163,7 +214,9 @@ export default function StartGameOverlay({
               <p>
                 {mode === "Local"
                   ? "Take turns on this device. White moves toward point 1 and Black toward point 24."
-                  : "Create a match, or enter a friend’s code below to join theirs."}
+                  : social.user
+                    ? "Share a code or join a lobby. Matches are rated when both players sign in."
+                    : "Play as a guest with a code, or sign in under Friends for rated matches."}
               </p>
             )}
             <fieldset disabled={isBusy}>
@@ -187,13 +240,13 @@ export default function StartGameOverlay({
             </fieldset>
             <button
               className="primary"
-              disabled={isBusy}
+              disabled={isBusy || (mode === "Online" && social.loading)}
               onClick={
                 mode === "Computer"
                   ? onPlayComputer
                   : mode === "Local"
                     ? onPlayLocal
-                    : onCreateOnline
+                    : () => onCreateOnline()
               }
             >
               {isBusy
@@ -210,7 +263,7 @@ export default function StartGameOverlay({
                 className="join"
                 onSubmit={(e) => {
                   e.preventDefault();
-                  if (!isBusy && code.length === 6) onJoinOnline();
+                  if (!isBusy && !social.loading && code.length === 6) onJoinOnline();
                 }}
               >
                 <input
@@ -228,22 +281,36 @@ export default function StartGameOverlay({
                   }
                   disabled={isBusy}
                 />
-                <button disabled={isBusy || code.length !== 6}>Join</button>
+                <button disabled={isBusy || social.loading || code.length !== 6}>Join</button>
               </form>
             )}
+            <button className="friends-link" onClick={switchView} disabled={isBusy}>
+              <svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                strokeWidth="1.7" strokeLinecap="round" aria-hidden>
+                <circle cx="9" cy="7" r="4" />
+                <path d="M2 21v-2a7 6 0 0 1 14 0v2M16 3a4 4 0 0 1 0 8M18 14q4 1 4 6v1" />
+              </svg>
+              <span>
+                Friends &amp; ratings
+                <small>{social.user ? `@${social.user.username} · ${social.user.rating} Elo`
+                  : social.loading ? "Checking account…" : "Sign in or create an account"}</small>
+              </span>
+              {requests > 0 && <b aria-label={`${requests} friend requests`}>{requests}</b>}
+              <span aria-hidden>›</span>
+            </button>
           </>
         )}
         {error && <p role="alert">{error}</p>}
-        {stats && !!gamesPlayed && (
+        {!showFriends && !waitingCode && stats && !!gamesPlayed && (
           <details className="record">
-            <summary>Your record · {gamesPlayed} played</summary>
+            <summary>Device record · {gamesPlayed} played</summary>
             <p>
               Computer · {stats.vsComputer.wins}W / {stats.vsComputer.losses}L<br />
               Online · {stats.online.wins}W / {stats.online.losses}L<br />
               Local · {stats.local.games} played
             </p>
             <button disabled={isBusy} onClick={onResetStats}>
-              Reset record
+              Reset device record
             </button>
           </details>
         )}
