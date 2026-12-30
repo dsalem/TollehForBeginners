@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useState, type ReactNode, type CSSProperties } from "react";
 import type { PlayerPerf } from "../lib/perfRating";
 import { tierClass } from "../lib/perfRating";
 import type { DiceStatus } from "../lib/useDiceReport";
@@ -8,6 +8,10 @@ import type { DiceStatus } from "../lib/useDiceReport";
 type PlayerColor = "WHITE" | "BLACK";
 
 type Props = {
+  onProgress: () => void;
+  onPractice?: () => void;
+  recap?: ReactNode;
+  rematch?: ReactNode;
   winner: PlayerColor;
   opponentName?: string;
   ratingResult?: Record<PlayerColor, { before: number; after: number }> | null;
@@ -32,6 +36,10 @@ type Props = {
 };
 
 export default function GameOverBanner({
+  onProgress,
+  onPractice,
+  recap,
+  rematch,
   winner,
   opponentName,
   ratingResult,
@@ -100,6 +108,13 @@ export default function GameOverBanner({
 
   return (
     <div className="game-over-banner" role="status" aria-live="polite">
+      {!youLost && <div className="victory" aria-hidden>
+        {Array.from({ length: 48 }, (_, n) =>
+          <i key={n} style={{
+            left: ((n * 37) % 100) + "%", animationDelay: (n % 11) * 0.065 + "s",
+            "--drift": (n % 2 ? 1 : -1) * (24 + n % 7 * 16) + "px",
+          } as CSSProperties} />)}
+      </div>}
       <div className={`game-over-card ${headlineClass}`}>
         <div className="game-over-headline">
           {headline}
@@ -133,6 +148,7 @@ export default function GameOverBanner({
         </div>
 
         <div className="game-over-luck">
+          {recap}
           {cubeReview}
           {luck}
         </div>
@@ -206,6 +222,11 @@ export default function GameOverBanner({
             pending: "Check rolls",
           }[diceStatus]} ›</strong>
         </button>
+        <div className="results-extras">
+          {rematch}
+          {onPractice && <button onClick={onPractice}>Retry biggest mistake</button>}
+          {localPlayerColor && <button onClick={onProgress}>My progress</button>}
+        </div>
         <div className="game-over-actions">
           {onReview && (
             <button type="button" onClick={onReview}>

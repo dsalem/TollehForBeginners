@@ -6,6 +6,61 @@
   font-variant-numeric: tabular-nums;
 }
 
+.pace, .learn, .rematch {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.pace {
+  margin: 8px 0;
+}
+
+.pace button, .learn button, .rematch button {
+  flex: 1;
+  padding: 9px 5px;
+  font-size: 14px;
+}
+
+.learn {
+  margin: -10px 0 -6px;
+}
+
+.learn button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  color: var(--green);
+  border-color: #aabfaf;
+  background: #e8f0e4;
+}
+
+.learn svg {
+  flex: none;
+}
+
+.learn button:last-child {
+  background: #f9eacb;
+  color: #734419;
+  border-color: #dec494;
+}
+
+.rematch {
+  flex-wrap: wrap;
+  align-items: center;
+  margin: 12px 0;
+}
+
+.rematch p {
+  flex: 2 1 155px;
+  font-size: 14px;
+}
+
+.rematch [role="alert"] {
+  flex-basis: 100%;
+}
+
 .panel h2 {
   font-size: 22px;
 }

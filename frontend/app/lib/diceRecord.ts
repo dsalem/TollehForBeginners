@@ -26,27 +26,77 @@ function sameRoll(a: ObservedRoll, b: ObservedRoll) {
 // Never replace either with the server's final claim, including after a reload.
 export function diceRecord(api: string) {
   const key = "tolleh_dice_v1:" + api;
-  let memory: RecordOfPlay | null = null;
+  const pending = new Map<string, DiceStart>();
+  const memory = new Map<string, RecordOfPlay>();
+  // A player may switch between several friends and a computer match.
+  // Bound the archive, retaining the original single-match key as a fallback.
+  const archive = key + ":rooms:";
+  const limit = 32;
+
+  function remember<T>(cache: Map<string, T>, id: string, data: T) {
+    cache.delete(id);
+    cache.set(id, data);
+    const oldest = cache.keys().next().value;
+    if (cache.size > limit && oldest !== undefined) cache.delete(oldest);
+  }
+
+  function store(id: string, data: DiceStart | RecordOfPlay) {
+    try {
+      const storage = window.localStorage;
+      const recent: string[] = JSON.parse(storage.getItem(archive) ?? "[]");
+      const next = [id, ...recent.filter((item) => item !== id)];
+      storage.setItem(archive + id, JSON.stringify(data));
+      storage.setItem(archive, JSON.stringify(next.slice(0, limit)));
+      for (const old of next.slice(limit)) storage.removeItem(archive + old);
+    } catch {
+      // Receipt remains available in this tab.
+    }
+  }
+
+  function rememberHost(code: string, start: DiceStart) {
+    remember(pending, code, start);
+    store("invite:" + code, start);
+  }
+
+  function restoreHost(code: string, gameId: string, sharedSeed?: string) {
+    if (!sharedSeed || load(gameId)) return;
+    let start = pending.get(code);
+    if (!start) {
+      try {
+        start = JSON.parse(window.localStorage.getItem(archive + "invite:" + code) ?? "null");
+      } catch {
+        return;
+      }
+    }
+    if (start && typeof start.commitment === "string" && typeof start.client_seed === "string") {
+      pin(gameId, { commitment: start.commitment, client_seed: start.client_seed + ":" + sharedSeed.split(":")[1] });
+      pending.delete(code);
+      try {
+        window.localStorage.removeItem(archive + "invite:" + code);
+      } catch {
+        // The local receipt remains usable in memory.
+      }
+    }
+  }
 
   function load(gameId: string): RecordOfPlay | null {
-    if (memory?.gameId === gameId) return memory;
+    const known = memory.get(gameId);
+    if (known) return known;
     try {
-      const saved = JSON.parse(window.localStorage.getItem(key) ?? "null");
+      const saved = JSON.parse(window.localStorage.getItem(archive + "game:" + gameId)
+        ?? window.localStorage.getItem(key) ?? "null");
       if (saved?.gameId !== gameId || !saved.start || !Array.isArray(saved.rolls)) return null;
       if (!saved.rolls.every((r: ObservedRoll) => r?.dice_roll)) return null;
-      return (memory = saved);
+      remember(memory, gameId, saved);
+      return saved;
     } catch {
       return null;
     }
   }
 
   function save(record: RecordOfPlay) {
-    memory = record;
-    try {
-      window.localStorage.setItem(key, JSON.stringify(record));
-    } catch {
-      // Verification still works in the same tab without storage.
-    }
+    remember(memory, record.gameId, record);
+    store("game:" + record.gameId, record);
   }
 
   function pin(gameId: string, start: DiceStart) {
@@ -80,5 +130,5 @@ export function diceRecord(api: string) {
     return record;
   }
 
-  return { pin, observe };
+  return { pin, observe, rememberHost, restoreHost };
 }

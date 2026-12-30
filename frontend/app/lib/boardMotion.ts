@@ -5,11 +5,12 @@ import { dim } from "./theme";
 import { drawCheckerStone } from "./boardArt";
 import { opponent, type Flight, type Slot } from "./turnPlayback";
 import type { PlayerColor } from "./boardAdapter";
+import type { PieceStyle } from "./tableSettings";
 
 export type Anchor = { x: number; y: number; radius: number; height?: number };
 type Locate = (slot: Slot, player: PlayerColor) => Anchor;
 
-function traveler(layer: Container, player: PlayerColor, from: Anchor, to: Anchor) {
+function traveler(layer: Container, player: PlayerColor, from: Anchor, to: Anchor, style: PieceStyle) {
   const disc = new Container();
   const glow = new Graphics()
     .circle(0, 0, 34)
@@ -17,7 +18,7 @@ function traveler(layer: Container, player: PlayerColor, from: Anchor, to: Ancho
     .circle(0, 0, 32)
     .stroke({ color: 0xffde83, width: 3 });
   disc.addChild(glow);
-  drawCheckerStone(disc, 0, 0, 30, player);
+  drawCheckerStone(disc, 0, 0, 30, player, style);
   layer.addChild(disc);
   const path = checkerPath(from, to, dim.HEIGHT / 2);
   return (t: number) => {
@@ -37,12 +38,13 @@ export function playFlight(
   render: () => void,
   done: () => void,
   fastForward: () => boolean,
+  style: PieceStyle = "classic",
 ) {
   const from = locate(move.from, move.player);
   const to = locate(move.to, move.player);
   const other = opponent(move.player);
-  const victim = move.hit && traveler(layer, other, to, locate(move.hit, other));
-  const checker = traveler(layer, move.player, from, to);
+  const victim = move.hit && traveler(layer, other, to, locate(move.hit, other), style);
+  const checker = traveler(layer, move.player, from, to, style);
   const timeline = flightTimeline(
     Math.hypot(to.x - from.x, to.y - from.y),
     !!move.hit,

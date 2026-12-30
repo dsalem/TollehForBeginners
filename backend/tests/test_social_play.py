@@ -6,7 +6,7 @@ from itertools import cycle
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.app import accounts, main, ratings, stats_db
+from backend.app import accounts, main, ratings, snapshots, stats_db
 from backend.app.snapshots import SnapshotStore
 
 
@@ -153,6 +153,18 @@ def test_two_accounts_using_a_code_are_rated_without_snapshots(monkeypatch):
     assert end["rating_result"]["BLACK"]["after"] == 1216
     assert alice.get("/friends").json()["friends"] == []
     assert alice.get("/opponents").json()[0]["user"] == profile(bob)
+    # Non-friend rematches stay private on the original results page.
+    rematch = "/games/" + joined["game_id"] + "/rematch"
+    dice = {**bob.post("/dice/commit").json(), "client_seed": "aa" * 32}
+    sent = bob.post(rematch, params=guest, json={"action": "offer", "dice": dice}).raise_for_status().json()
+    assert not sent["by_turn"]
+    assert not alice.get("/social").json()["invites"]
+    assert not bob.get("/social").json()["sent"]
+    accepted = alice.post(rematch, params=host, json={
+        "action": "accept", "lobby_code": sent["lobby_code"], "guest_seed": "bb" * 32,
+    }).raise_for_status().json()
+    players = alice.get("/games/" + accepted["game_id"]).json()["players"]
+    assert players == {"WHITE": profile(bob), "BLACK": profile(alice)}
 
 
 @pytest.mark.parametrize("signed_host", [True, False])
@@ -164,7 +176,172 @@ def test_public_code_with_one_anonymous_player_stays_unrated(signed_host):
     if signed_host:
         assert alice.post(join).status_code == 409
     joined = bob.post(join).raise_for_status().json()
+    assert not joined["account_bound"]
+    assert not alice.post(join, json={"player_id": lobby["player_id"]}).json()["account_bound"]
     host, guest = {"player_id": lobby["player_id"]}, {"player_id": joined["player_id"]}
     end = resign("/games/" + joined["game_id"], alice, bob, host, guest)
     assert end["winner"] == "BLACK" and end["rating_result"] is None
     assert account.get("/opponents").json() == [] and profile(account)["rating"] == 1200
+
+
+def test_async_friend_invite_and_turn_survive_restart_and_new_session(friends, restart):
+    alice, bob = friends
+    stranger = register("Casey")
+    invitation = {"friend_id": profile(bob)["id"], "by_turn": True, "match_length": 3}
+    room = alice.post("/lobbies", json=invitation).raise_for_status().json()
+    code = room["lobby_code"]
+    path = "/lobbies/" + code
+    restart()
+    assert alice.get("/social").json()["sent"][0]["lobby_code"] == code
+    assert bob.get("/social").json()["invites"][0]["by_turn"]
+    assert alice.post("/lobbies", json=invitation).status_code == 409
+    assert stranger.post(path + "/join").status_code == 403
+    # Both ratings can change while the invitation waits.
+    live = alice.post("/lobbies").json()
+    opponent = bob.post("/lobbies/" + live["lobby_code"] + "/join").json()
+    resign("/games/" + opponent["game_id"], alice, bob,
+           {"player_id": live["player_id"]}, {"player_id": opponent["player_id"]})
+    joined = bob.post(path + "/join").raise_for_status().json()
+    assert joined["account_bound"]
+    assert alice.get("/games/" + joined["game_id"]).json()["players"] == {
+        "WHITE": profile(alice), "BLACK": profile(bob),
+    }
+    restart()
+    other_device = TestClient(main.app)
+    session = other_device.post("/accounts/login", json={
+        "username": "Alice", "password": "test passphrase",
+    }).raise_for_status().json()
+    other_device.headers["Authorization"] = "Bearer " + session["token"]
+    active = other_device.get("/social").raise_for_status().json()
+    assert active["sent"] == [] and active["matches"][0]["your_turn"]
+    assert not bob.get("/social").json()["matches"][0]["your_turn"]
+    assert stranger.get("/social").json()["matches"] == []
+    assert stranger.post(path + "/join").status_code == 409
+    assert TestClient(main.app).post(path + "/join").status_code == 409
+    recovered = other_device.post(path + "/join").json()
+    assert recovered["player_id"] == room["player_id"] and recovered["account_bound"]
+    assert bob.post(path + "/join").json()["player_id"] == joined["player_id"]
+    game = "/games/" + joined["game_id"]
+    other_device.post(game + "/resign/offer", params={"player_id": room["player_id"]}, json={
+        "player": "WHITE", "game_number": 1, "turn_index": 0, "multiplier": 1,
+    }).raise_for_status()
+    restart()
+    response = bob.get("/social").json()["matches"][0]
+    assert response["action"] == "resignation" and response["your_turn"]
+    assert not alice.get("/social").json()["matches"][0]["your_turn"]
+
+
+def test_async_cancel_requires_participant_and_survives_restart(friends, restart):
+    alice, bob = friends
+    request = {"friend_id": profile(bob)["id"], "by_turn": True}
+    room = alice.post("/lobbies", json=request).json()
+    path = "/lobbies/" + room["lobby_code"]
+    assert register("Casey").delete(path + "/invite").status_code == 403
+    bob.delete(path + "/invite").raise_for_status()
+    restart()
+    assert alice.get("/social").json()["sent"] == []
+    assert bob.post(path + "/join").status_code == 404
+
+
+@pytest.mark.parametrize("by_turn", [False, True])
+def test_pending_invite_is_unique_per_friend_pair_across_paces_and_directions(friends, by_turn):
+    alice, bob = friends
+    to_bob, to_alice = {"friend_id": profile(bob)["id"]}, {"friend_id": profile(alice)["id"]}
+    first = alice.post("/lobbies", json={**to_bob, "by_turn": by_turn}).raise_for_status().json()
+    for pace in (True, False):
+        assert alice.post("/lobbies", json={**to_bob, "by_turn": pace}).status_code == 409
+        assert bob.post("/lobbies", json={**to_alice, "by_turn": pace}).status_code == 409
+    sent = alice.get("/social").json()["sent"]
+    assert len(sent) == 1 and sent[0]["by_turn"] is by_turn
+    assert sent[0]["lobby_code"] == first["lobby_code"]
+    assert len(bob.get("/social").json()["invites"]) == 1
+    bob.delete(f"/lobbies/{first['lobby_code']}/invite").raise_for_status()
+    assert not alice.get("/social").json()["sent"]
+    bob.post("/lobbies", json={**to_alice, "by_turn": not by_turn}).raise_for_status()
+
+
+def test_async_expiry_and_cube_reply_when_only_the_accounts_db_is_configured(
+    friends, restart, monkeypatch,
+):
+    alice, bob = friends
+    monkeypatch.setattr(main, "SNAPSHOTS", None)
+    invitation = {"friend_id": profile(bob)["id"], "by_turn": True, "match_length": 3}
+    expired = alice.post("/lobbies", json=invitation).raise_for_status().json()
+    later = main.time() + SnapshotStore.RETENTION_SECONDS + 1
+    monkeypatch.setattr(snapshots, "time", lambda: later)
+    monkeypatch.setattr(main, "time", lambda: later)
+    assert not bob.get("/social").json()["invites"]
+    assert bob.post(f"/lobbies/{expired['lobby_code']}/join").status_code == 404
+    room = alice.post("/lobbies", json=invitation).raise_for_status().json()
+    restart()
+    monkeypatch.setattr(main, "SNAPSHOTS", None)
+    code = room["lobby_code"]
+    joined = bob.post(f"/lobbies/{code}/join").raise_for_status().json()
+    path = "/games/" + joined["game_id"]
+    move = alice.get(path + "/legal-moves").json()["moves"][0]
+    alice.post(path + "/move", params={"player_id": room["player_id"]}, json=move).raise_for_status()
+    assert bob.get("/social").json()["matches"][0]["your_turn"]
+    bob.post(path + "/cube/offer", params={"player_id": joined["player_id"]},
+             json={"player": "BLACK"}).raise_for_status()
+    restart()
+    monkeypatch.setattr(main, "SNAPSHOTS", None)
+    reply = alice.get("/social").json()["matches"][0]
+    assert reply["action"] == "double" and reply["your_turn"]
+    assert not bob.get("/social").json()["matches"][0]["your_turn"]
+    assert alice.post(f"/lobbies/{code}/join").json()["player_id"] == room["player_id"]
+
+
+def test_guest_rematch_is_private_opt_in_with_fresh_dice(restart):
+    client = TestClient(main.app)
+    room = client.post("/lobbies").json()
+    other = client.post("/lobbies/" + room["lobby_code"] + "/join").json()
+    path = "/games/" + other["game_id"]
+    white, black = {"player_id": room["player_id"]}, {"player_id": other["player_id"]}
+    rematch = path + "/rematch"
+    assert client.get(rematch, params=white).status_code == 409
+    resign(path, client, client, white, black)
+    dice = {**client.post("/dice/commit").json(), "client_seed": "aa" * 32}
+    sent = client.post(rematch, params=black, json={"action": "offer", "dice": dice}).raise_for_status().json()
+    assert sent["status"] == "waiting" and not sent["by_turn"]
+    assert client.get(rematch, params={"player_id": "outsider"}).status_code == 403
+    assert client.get(rematch, params=white).json()["status"] == "invited"
+    answer = {"lobby_code": sent["lobby_code"], "action": "accept", "guest_seed": "bb" * 32}
+    assert client.post(rematch, params=black, json=answer).status_code == 403
+    room_path = "/lobbies/" + sent["lobby_code"] + "/join"
+    assert client.post(room_path, json=answer).status_code == 403
+    accepted = client.post(rematch, params=white, json=answer).raise_for_status().json()
+    assert accepted["status"] == "ready" and accepted["player_color"] == "BLACK"
+    assert accepted["game_id"] != other["game_id"]
+    assert client.post(rematch, params=white, json=answer).status_code == 409
+    restart()
+    host = client.get(rematch, params=black).raise_for_status().json()
+    assert host["player_color"] == "WHITE"
+    assert host["game_id"] == accepted["game_id"] and host["player_id"] != accepted["player_id"]
+    fresh = client.get("/games/" + host["game_id"]).json()
+    assert fresh["dice_proof"]["client_seed"] == "aa" * 32 + ":" + "bb" * 32
+    assert not fresh["winner"] and fresh["players"] == {}
+    assert client.post(room_path, json={"player_id": host["player_id"]}).json()["player_color"] == "WHITE"
+
+
+def test_rated_rematch_can_be_accepted_in_friends_later(friends, restart):
+    alice, bob = friends
+    room = alice.post("/lobbies", json={"friend_id": profile(bob)["id"]}).json()
+    other = bob.post("/lobbies/" + room["lobby_code"] + "/join").json()
+    path = "/games/" + other["game_id"]
+    white, black = {"player_id": room["player_id"]}, {"player_id": other["player_id"]}
+    resign(path, alice, bob, white, black)
+    assert not alice.get("/social").json()["matches"]
+    assert bob.get("/social").json()["recent"][0]["score"] == 1
+    dice = {**alice.post("/dice/commit").json(), "client_seed": "aa" * 32}
+    alice.post(path + "/rematch", params=white, json={"action": "offer", "dice": dice}).raise_for_status()
+    restart()
+    code = bob.get("/social").json()["invites"][0]["lobby_code"]
+    assert bob.post("/lobbies", json={"friend_id": profile(alice)["id"]}).status_code == 409
+    joined = bob.post("/lobbies/" + code + "/join", json={"guest_seed": "bc" * 32}).raise_for_status().json()
+    assert alice.get("/games/" + joined["game_id"]).json()["players"] == {
+        "WHITE": profile(alice), "BLACK": profile(bob),
+    }
+    active = alice.get("/social").json()["matches"]
+    assert active[0]["game_id"] == joined["game_id"]
+    assert alice.get(path + "/rematch", params=white).json()["status"] == "ready"
+    assert alice.get("/opponents").json()[0]["losses"] == 1

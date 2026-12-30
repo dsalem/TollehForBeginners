@@ -4,26 +4,48 @@ Play against the computer, share a board locally, or create an online lobby and 
 
 The pip counters by the trays show each side’s remaining distance, including 25 pips per checker on the bar. They follow the position as you move, undo or review a turn, including in full screen.
 
-In computer games, **Get hint** suggests a continuation from your current draft. **Try** adds one checker move for you to review. Forced moves and passes play automatically. Open **Match review** to revisit mistakes and replay alternatives.
+Open **Table settings** with the sliders at the top. Choose a board and checker colors, turn on dice and checker sounds, or hide the computer game’s hit odds. Sounds start off and hit odds start on. This browser remembers your settings.
 
-Tap your next legal move while a checker is moving to speed up the rest of the sequence. During review, blue dots show where your checkers started and landed. Yellow dots and numbered arrows show the recommended play. In full screen or on a phone in landscape, choose **Details** to see the analysis or **Skip review** to keep playing.
+## Learn and practice
+
+Choose **Learn & practice** on the new game screen. Practice never changes a match, score or rating.
+
+- **Interactive tutorial** walks you through moving, blocking a point, hitting, returning from the bar and bearing off. Tap a highlighted source and destination or choose a move from the list.
+- **Practice by skill** offers openings, checker safety, hitting, bearing off and doubling decisions. For checker puzzles, use **Clue** for a nudge, then **Check my play** to grade a complete turn. Equivalent moves in a different order count.
+- **Daily puzzle** changes at local midnight. Find a play the coach grades **Good** to solve it. Solving on consecutive days builds a streak.
+- **My progress** shows accuracy by skill and suggests what to practice. Compare recent checker accuracy with earlier matches, or open **Retry your mistakes** for positions from your own games.
+
+Progress stays in this browser, separately for each account and for guests. It covers the last 20 completed computer and online matches, with up to four checker mistakes and three cube mistakes per match. Checker accuracy counts good plays among graded decisions and skips forced plays when identified. Cube accuracy counts correct and close decisions. Clearing site data removes the saved exercises, lesson progress and streak.
+
+## Coaching and match review
+
+Against the computer, **Get hint** suggests a continuation from your current draft. **Try** adds one checker move for you to review. Forced moves and passes play automatically. As you move, the hit preview counts how many of the 36 possible rolls would let your opponent hit at least one checker. A roll can threaten several points, so the individual counts may overlap. **If you stopped here** describes a partial turn. Check again after using both dice.
+
+The coach points out strong plays and pauses on mistakes. **Try again** opens a separate practice board with the original dice and position. **Show answer** reveals the recommendation directly. **Back to play** continues the match with your original move committed. Turn off **Pause to review mistakes** to keep playing without interruptions.
+
+Open **Match review** to inspect earlier positions. Blue dots mark your move and yellow dots and numbered arrows show the recommendation. Choose **Details** on a smaller board or in full screen, then **Analysis details** for the equity comparison.
 
 In a one-point match, hints and reviews use your chance of winning. A gammon or backgammon has no extra value. The same applies in longer matches when an ordinary win at the current cube value would finish the match for either player.
 
-After the match, choose **Review mistakes** to see the board and dice just before each mistake. Use the arrows to step between mistakes, or pick a move under **All turns**. Replay the move and compare it with the recommended play. **Results** returns to the final score. If you made no mistakes, choose **Review game** to browse all turns.
+After the match, choose **Retry biggest mistake** to practice the costliest play or **Review mistakes** to step through the original turns. Replay a move and compare it with the recommendation. Pick any turn under **All turns**. **Results** returns to the final score. If you made no mistakes, choose **Review game**.
 
-Computer and online opponent turns play one move at a time. Use **Skip animation** to jump ahead or **Replay last turn** before rolling to see it again. Press Space to roll when the board is ready and no control has keyboard focus. Turn off **Pause to review mistakes** in a computer match for uninterrupted play. Feedback remains in **Match review**.
+In longer matches, the recap between games shows the points earned and the new score. Expand **Game scores** to see how the match unfolded. The win chance chart starts at the biggest swing. Move its slider and choose **Review turn** to see what happened.
+
+Computer and online opponent turns play one move at a time. Use **Skip animation** to jump ahead or **Replay last turn** before rolling to see it again. Tap your next legal move while a checker is moving to speed up the sequence. Press Space to roll when the board is ready and no control has keyboard focus.
 
 ## Friends and rated matches
 
 1. Open **Friends & ratings** on the new game screen. Choose **Create account** or sign in. You can still play as a guest. Usernames use 3–20 letters (A–Z), digits or underscores and ignore capitalization. Save your password because there is no password reset. Sign-in lasts up to 30 days. Sign out on shared devices.
 2. Enter a friend's username and choose **Add friend**. They can accept the request under **Friends & ratings**. Both players then see each other on their friend lists.
-3. Choose the match length and **Challenge**. Keep the waiting tab open. Only the invited player can join. The invite appears on their new game screen and in **Friends** for five minutes. They can join directly or decline. You can cancel before they join.
-4. After the match, check the change in both ratings. **Friends** shows your wins, losses and cumulative points against each friend, with your points first. Open **All opponents** to see everyone you've played in a rated match. You can add an opponent there even if you originally played by code.
+3. Under **Play a friend**, pick a match length. Choose **Live → Challenge** and keep the tab open for up to five minutes, or **Play by turns → Invite** to give your friend seven days to join. With **Play by turns**, you can close the tab immediately. Only the invited friend can join. Either player can cancel or decline before play starts.
+4. Choose **Save & leave** to step away from any rated match. Sign in on any device and open **Friends & ratings → In progress** to play, view a board or answer a double or resignation. Games awaiting your decision appear first. Play within seven days of the last saved action. Viewing a board doesn’t extend this window.
+5. After the match, choose **Offer rematch** to play the same length with fresh dice. Friends can accept later through **Match invites** within seven days. For other opponents, both players should stay on the results screen and use **Accept rematch** within five minutes.
+
+**Recent results** reopens up to five recent rated matches while their boards are available. **Friends** shows your wins, losses and cumulative points against each friend, with your points first. Open **All opponents** to see everyone you've played in a rated match. You can add an opponent there even if you originally played by code.
 
 Every account starts at 1,200 Elo. A completed online match between two signed-in players counts once, including matches started with a code. The server uses Elo with K = 32. At equal ratings, the winner gains 16 and the loser loses 16. An upset is worth more. A gammon affects match points, while the final match winner determines Elo. Individual games within a match, unfinished matches, guest games, computer games and local games do not change Elo.
 
-The **Device record** still counts matches on this browser. Resetting it leaves account ratings and opponent records intact. The separate performance rating (PR) in match review measures checker play.
+The **Device record** counts matches on this browser. Resetting it leaves learning progress, account ratings and opponent records intact. The separate performance rating (PR) in match review measures checker play.
 
 ## Resigning a game
 
@@ -85,6 +107,8 @@ Choose **Dice report** by the score or **Dice** on the board rail, including in 
 During play, select any completed roll in the report to see the odds. When the match ends, open **Dice report**, choose a roll, then choose **Luck** to see what was possible from the original board. Each opportunity counts all legal rolls that allow it, even if several different moves work. A hit on a specific point includes hitting and moving on. There are 36 ordered outcomes, or 30 non-tied outcomes for the player who won an opening roll. One roll can allow several different plays.
 
 ### Verifying a match
+
+Keep the browser where you started the match for verification. You can resume rated play elsewhere, but the starting receipt stays on the original device. The browser keeps up to 32 recent match and invitation records per server.
 
 New games started on the updated site use the same process at every difficulty. Before your device contributes randomness, the server returns a SHA-256 commitment to a fresh 32-byte secret. Your device saves that commitment, contributes 32 random bytes and remembers the first roll it sees for each turn. Online, the guest sees the host contribution and commitment before adding another 32 bytes. The server reveals its secret only after the entire match ends. The browser checks both starting inputs, the recorded rolls, opening winners and turn order. Older matches or a missing starting record show verification as unavailable.
 
@@ -169,15 +193,16 @@ docker compose down
 
 ## Checks
 
-From the repository root with the backend environment active, run the API and engine tests, then build the frontend.
+From the repository root with the backend environment active and Node 22.6 or later, run the API, engine and browser logic tests, then build the frontend.
 
 ```bash
 python -m pytest backend/tests -q
+node --experimental-strip-types --test frontend/tests/*.test.mjs
 cd frontend
 npm run build
 ```
 
-With Node 22.6 or later, run the checker playback and saved match tests from the repository root with `node --experimental-strip-types --test frontend/tests/*.test.mjs`.
+For focused checks, run `python -m pytest backend/tests/test_practice.py backend/tests/test_social_play.py -q` for coaching, saved invitations and rematches. Run `node --experimental-strip-types --test frontend/tests/learning.test.mjs frontend/tests/diceRecord.test.mjs` for drills, progress and saved receipts.
 
 ## Hosted play
 
@@ -186,13 +211,13 @@ The frontend runs on Vercel. The Python game server runs independently on Railwa
 - Deploy `backend/` as the Railway service root using its Dockerfile. The image tests the native GNU Backgammon engine while building. The server listens on `PORT` (default 8000). Set the health check to `/health` and enable sleeping when idle.
 - Attach a persistent volume at `/data` and set `TOLLEH_STATS_DB=/data/stats.db`. The API creates tables for accounts, sessions, friends and results in this SQLite file on startup. Keep it on persistent storage and include it in backups. Match snapshots use Railway’s volume mount path automatically. Use `TOLLEH_DATA_DIR` to select a different match storage directory or test persistence locally.
 - Set Vercel’s production `NEXT_PUBLIC_API_BASE_URL` to the service’s public HTTPS origin and rebuild when it changes. The browser derives the secure WebSocket address from the same origin.
-- After closing a tab, open the same site in the same browser and choose **Resume match**. This restores the latest saved match, including a committed roll. Unsubmitted checker moves and waiting room invitations are not restored on the phone. Choosing **New game** and confirming that you want to leave removes the resume option. Disk snapshots expire seven days after the last saved action.
+- **Resume match** restores this browser’s latest saved match, including a committed roll. Submit checker moves before leaving if you want them saved. Confirming **New game** clears the browser’s resume option. Rated matches also appear under **Friends & ratings → In progress** across devices. Disk snapshots expire seven days after the last saved action.
 
 If a Railway trial ends and the service stops, select **Free** on [Railway’s Plans page](https://railway.com/workspace/plans), then redeploy the latest successful deployment of the existing service. Keep the volume and domain attached. Verify `/health`, start a game, finish a turn, and reload to test **Resume match**.
 
 ## Runtime notes
 
 - Set `NEXT_PUBLIC_API_BASE_URL` before starting or building the frontend to use a different API. For a phone or second computer, use a server address reachable from that device.
-- Without a configured match storage directory or Railway volume, games and lobbies live only in the API process and are lost on restart. Pending friend challenges always expire on restart. Once joined, these matches use the same snapshots as code matches. A signed-in player needs the original account and saved browser seat to resume.
+- **Play by turns** invitations and rated matches persist in `matches.db` when a storage directory is configured. Otherwise they use the account database. Back up both databases when stored separately. Computer, local and guest matches require a configured match directory to survive a restart. Pending live invitations expire on restart.
 - The default Python dependencies include the built-in heuristic evaluator. When `gnubg_nn` is installed in the backend environment, ranking uses GNU Backgammon in an isolated process. A failed search falls back to the heuristic. `TOLLEH_ANALYSIS_PLIES` defaults to 2 for the native shortlist. Pruned moves use static scores. The computer uses a separate 1-ply search for ranked play.
 - The client requests `GET /games/{id}/legal-moves?compact=true` for source/destination pairs. A null source means the bar and a null destination means bearing off. Omitting the parameter preserves the full response format. Online cube offers and replies require the participant's `player_id`, like rolls and moves.

@@ -1594,44 +1594,6 @@ button.cube-reopen:enabled:hover {
   background: rgba(0, 0, 0, 0.06);
 }
 
-.mistake-card-loss {
-  margin: 12px 0 2px;
-  display: flex;
-  align-items: baseline;
-  gap: 2px;
-  font-family: "EB Garamond", "Source Serif 4", Georgia, serif;
-  font-size: 38px;
-  font-weight: 600;
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
-}
-
-.mistake-card-loss-sign {
-  color: #d97a1f;
-  font-size: 30px;
-}
-.tier-slight .mistake-card-loss-sign {
-  color: #c9a23a;
-}
-.tier-error .mistake-card-loss-sign {
-  color: #d97a1f;
-}
-.tier-blunder .mistake-card-loss-sign {
-  color: #b21d1d;
-}
-
-.mistake-card-loss-num {
-  color: #1c1207;
-}
-
-.mistake-card-loss-label {
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.1em;
-  color: #7a6244;
-  margin: 4px 0 12px;
-}
-
 .mistake-card-moves {
   background: rgba(0, 0, 0, 0.04);
   border-radius: 8px;
@@ -1856,77 +1818,6 @@ button.cube-reopen:enabled:hover {
 .mistake-history-item .eq .loss {
   font-size: 11px;
   color: #d97a1f;
-}
-/* ── MistakeCard explanation bullets ────────────────────────────────────── */
-.mistake-card-why {
-  margin-top: 12px;
-  padding-top: 10px;
-  border-top: 1px dashed rgba(0, 0, 0, 0.18);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  font-size: 12.5px;
-  color: #2a200a;
-}
-.mistake-card-why-lbl {
-  font-size: 10.5px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: #7a6244;
-  margin-bottom: 3px;
-  font-weight: 700;
-}
-.mistake-card-why-block ul {
-  margin: 0;
-  padding-left: 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  line-height: 1.32;
-}
-.mistake-card-why-block li {
-  list-style-type: disc;
-}
-.mistake-card-why-best li::marker {
-  color: #3c8a4a;
-}
-.mistake-card-why-your li::marker {
-  color: #b21d1d;
-}
-
-/* ── MistakeCard win % stats ────────────────────────────────────────────── */
-.mistake-card-winloss {
-  margin-top: 6px;
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  font-size: 12.5px;
-  color: #4d3a26;
-}
-.mistake-card-winloss-lbl {
-  font-size: 10.5px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: #7a6244;
-  font-weight: 700;
-}
-.mistake-card-winloss-num {
-  font-family: "EB Garamond", Georgia, serif;
-  font-size: 16px;
-  font-weight: 600;
-  color: #b21d1d;
-}
-.tier-slight .mistake-card-winloss-num {
-  color: #c9a23a;
-}
-.tier-error .mistake-card-winloss-num {
-  color: #d97a1f;
-}
-.mistake-card-winloss-detail {
-  font-size: 11.5px;
-  color: #7a6244;
-  margin-left: auto;
-  font-variant-numeric: tabular-nums;
 }
 .mistake-card-move-eq {
   display: flex;

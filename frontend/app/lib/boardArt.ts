@@ -1,6 +1,7 @@
 import { Container, FillGradient, Graphics, Rectangle, Sprite, Texture } from "pixi.js";
 import { palette, stroke } from "./theme";
 import type { PlayerColor } from "./boardAdapter";
+import type { PieceStyle, TableStyle } from "./tableSettings";
 
 // Local coordinates keep these fills independent of the size and position
 // of the shape. Each material only needs a single gradient texture.
@@ -24,12 +25,35 @@ export const triLightGrad = material(
   true,
 );
 const dieFaceGrad = material([0xffffff, 0xfff8e6, 0xf2dbad]);
+export const boardMaterials: Record<TableStyle, {
+  woodGrad: FillGradient; feltGrad: FillGradient; barGrad: FillGradient;
+  triDarkGrad: FillGradient; triLightGrad: FillGradient; tray: number;
+}> = {
+  walnut: { woodGrad, feltGrad, barGrad, triDarkGrad, triLightGrad, tray: palette.trayTopFill },
+  coast: {
+    woodGrad: material([0x506a77, 0x233a47, 0x1c303b, 0x426172, 0x192c36]),
+    feltGrad: material([0xb6cfc8, 0xeaf6f5, 0xdef2ef, 0xeaf6f5, 0xb6cfc8]),
+    barGrad: material([0x122f40, 0x51778a, 0x253e4b, 0x132a34], true),
+    triDarkGrad: material([0x163851, 0x396f92, 0x19394f], true),
+    triLightGrad: material([0x994e37, 0xe09a6c, 0x994e37], true),
+    tray: 0x294b5d,
+  },
+  grove: {
+    woodGrad: material([0x525937, 0x313d2c, 0x212e20, 0x3d4a32, 0x1c251b]),
+    feltGrad: material([0xabbd9b, 0xd8e9c6, 0xd0e3c0, 0xd8e9c6, 0xabbd9b]),
+    barGrad: material([0x1b2819, 0x596341, 0x384632, 0x162919], true),
+    triDarkGrad: material([0x142f25, 0x31654c, 0x142f25], true),
+    triLightGrad: material([0x8f511c, 0xca8d38, 0x8f511c], true),
+    tray: 0x384631,
+  },
+};
 
 // Bake the bevels and soft shadow once at high resolution, then reuse the
 // same two sprites' textures on points, on the bar and during playback.
-const stones = new Map<PlayerColor, Texture>();
-function stoneTexture(owner: PlayerColor) {
-  const cached = stones.get(owner);
+const stones = new Map<string, Texture>();
+function stoneTexture(owner: PlayerColor, style: PieceStyle) {
+  const key = style + owner;
+  const cached = stones.get(key);
   if (cached) return cached;
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = 288;
@@ -53,6 +77,14 @@ function stoneTexture(owner: PlayerColor) {
   disc(-4, 95, white ? ["#ffffff", "#fff4d8", "#e8c586"] : ["#5f81a3", "#1b3857", "#060f21"]);
   disc(-4, 74, white ? ["#b48e4c", "#fffef1"] : ["#030b15", "#6284a7"]);
   disc(-4, 69, white ? ["#e7c993", "#fffae7", "#fff4d2"] : ["#0a192d", "#1d3856", "#102338"]);
+  if (style !== "classic") {
+    const colors = style === "ruby"
+      ? white ? ["#e1d7d0", "#ffffff", "#eee9e4"] : ["#400c19", "#a12e45", "#741326"]
+      : white ? ["#cb782a", "#ffe4a1", "#ffbc4d"] : ["#0b0b0d", "#393b42", "#17181b"];
+    disc(-4, 98, [colors[1], colors[2], colors[0]]);
+    disc(-4, 76, [colors[0], colors[1]]);
+    disc(-4, 69, colors);
+  }
   ctx.beginPath();
   ctx.arc(0, -4, 87, Math.PI * 1.09, Math.PI * 1.64);
   ctx.lineWidth = 5;
@@ -60,7 +92,7 @@ function stoneTexture(owner: PlayerColor) {
   ctx.strokeStyle = white ? "#ffffff" : "#c2e1ff99";
   ctx.stroke();
   const texture = Texture.from(canvas);
-  stones.set(owner, texture);
+  stones.set(key, texture);
   return texture;
 }
 
@@ -70,8 +102,9 @@ export function drawCheckerStone(
   y: number,
   radius: number,
   owner: PlayerColor,
+  style: PieceStyle = "classic",
 ) {
-  const stone = new Sprite(stoneTexture(owner));
+  const stone = new Sprite(stoneTexture(owner, style));
   stone.anchor.set(0.5);
   stone.position.set(x, y);
   stone.width = stone.height = radius * 2.88;

@@ -17,16 +17,13 @@ import type {
   SingleCheckerMovePayload,
 } from "../lib/boardAdapter";
 import { palette, alpha, stroke, dim, typography } from "../lib/theme";
+import { defaults, pieces, type Preferences, type PieceStyle } from "../lib/tableSettings";
 import RollButton from "./RollButton";
 import TurnActionButton from "./TurnActionButton";
 import type { Flight, Slot } from "../lib/turnPlayback";
 import { playFlight, tossDice, type Anchor } from "../lib/boardMotion";
 import {
-  woodGrad,
-  feltGrad,
-  barGrad,
-  triDarkGrad,
-  triLightGrad,
+  boardMaterials,
   drawCheckerStone,
   drawDieFace,
 } from "../lib/boardArt";
@@ -34,6 +31,8 @@ import {
 type BoardAction = "roll" | "done" | "pass" | "undo" | "hint" | "menu";
 
 type Props = {
+  settings?: Preferences;
+  notice?: ReactNode;
   board: RendererBoardState | null;
   pipCounts: Record<PlayerColor, number> | null;
   canSwapDice: boolean;
@@ -231,6 +230,7 @@ function enableDrag(
   mover: PlayerColor,
   drop: Props["onDropMove"],
   render: () => void,
+  style: PieceStyle,
 ) {
   if (!moves?.length) return () => {};
   root.eventMode = "static";
@@ -277,7 +277,7 @@ function enableDrag(
           .fill({ color: 0xffc447, alpha: 0.32 })
           .stroke({ color: 0xffb622, width: 6 });
       }
-      drag.piece = drawCheckerStone(layer, x, y, 35, mover);
+      drag.piece = drawCheckerStone(layer, x, y, 35, mover, style);
     }
     drag.piece.position.set(x, y);
     render();
@@ -442,6 +442,8 @@ function drawArrow(
 }
 
 export default function BackgammonPixiBoard({
+  settings = defaults,
+  notice,
   board,
   pipCounts,
   canSwapDice,
@@ -637,6 +639,7 @@ export default function BackgammonPixiBoard({
     if (ready) draw();
   }, [
     ready,
+    settings,
     board,
     draggableMoves,
     mover,
@@ -666,8 +669,9 @@ export default function BackgammonPixiBoard({
       () => app.render(),
       () => playbackRef.current.onLand(),
       () => playbackRef.current.fastForward,
+      settings.pieces,
     );
-  }, [ready, flight, geometries, flipBoard]);
+  }, [ready, flight, geometries, flipBoard, settings.pieces]);
 
   useLayoutEffect(() => {
     const app = appRef.current;
@@ -741,8 +745,10 @@ export default function BackgammonPixiBoard({
       mover,
       onDropMove,
       () => app.render(),
+      settings.pieces,
     );
 
+    const { woodGrad, feltGrad, barGrad, triDarkGrad, triLightGrad, tray } = boardMaterials[settings.table];
     const bg = new Graphics();
     bg.rect(0, 0, WIDTH, HEIGHT).fill(woodGrad);
     // Fine walnut grain and a double brass inlay around the case.
@@ -835,7 +841,7 @@ export default function BackgammonPixiBoard({
       trayWidth,
       ROW_H - 10,
       10,
-      palette.trayTopFill,
+      tray,
       1,
       palette.trayTopEdge,
     );
@@ -846,7 +852,7 @@ export default function BackgammonPixiBoard({
       trayWidth,
       ROW_H - 10,
       10,
-      palette.trayBottomFill,
+      settings.table === "walnut" ? palette.trayBottomFill : tray,
       1,
       palette.trayBottomEdge,
     );
@@ -867,7 +873,7 @@ export default function BackgammonPixiBoard({
       addText(root, `${count} off`, trayCx, trayTop + 149, 17, palette.textOnTray).anchor.set(0.5);
       if (count <= 0) return;
       const isWhite = player === "WHITE";
-      const fillColor = isWhite ? palette.whiteFaceMid : palette.blackFaceMid;
+      const fillColor = parseInt(pieces[settings.pieces][player].slice(1), 16);
       const topColor = isWhite ? palette.whiteFaceTop : palette.blackFaceTop;
       const edgeColor = isWhite ? palette.whiteEdge : palette.blackEdge;
       for (let i = 0; i < count; i += 1) {
@@ -924,7 +930,7 @@ export default function BackgammonPixiBoard({
       const visible = Math.min(count, 6);
       for (let index = 0; index < visible; index++) {
         const { x, y, radius } = slotAnchor(geometries, { location, index }, player, flipBoard);
-        const stone = drawCheckerStone(root, x, y, radius, player);
+        const stone = drawCheckerStone(root, x, y, radius, player, settings.pieces);
         if (player === mover) tops.set(location, stone);
         if (index === visible - 1 && count > visible) {
           root.addChild(
@@ -1130,6 +1136,7 @@ export default function BackgammonPixiBoard({
         );
       })}
       {cube}
+      {notice}
       <button
         type="button"
         className="rail-dice-report"

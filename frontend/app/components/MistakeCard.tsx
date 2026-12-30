@@ -1,22 +1,7 @@
 "use client";
 
-/**
- * Inline mistake feedback card.
- *
- * Sits beside the board, or opens from the review bar in fullscreen and
- * short landscape layouts. Shows:
- *   1. How bad was it (severity badge)
- *   2. By how much (equity loss)
- *   3. What was the better play (your-vs-best)
- *   4. How confident the engine is (rollout / opening-book footer)
- *
- * Hidden when classification === "GOOD" — for good moves we show no card and
- * the parent surfaces a small confirmation pip elsewhere.
- *
- * Keyboard: Escape dismisses.
- */
-
 import { useEffect, useId, useState, type ReactNode } from "react";
+import { hitLesson, type HitRisk } from "../lib/coaching";
 import { cssOf, palette } from "../lib/theme";
 
 type MoveQualityClass = "GOOD" | "INACCURACY" | "ERROR" | "BLUNDER";
@@ -25,6 +10,8 @@ type MoveQualityClass = "GOOD" | "INACCURACY" | "ERROR" | "BLUNDER";
 // declares the fields the card actually touches, so the card stays decoupled
 // from the page-level type module.
 export type MistakeFeedback = {
+  your_risk?: HitRisk | null;
+  best_risk?: HitRisk | null;
   best_move: unknown;
   your_move: unknown;
   best_equity: number;
@@ -59,6 +46,9 @@ type Props = {
   onToggleArrows?: () => void;
   /** End-of-match navigation stays available even on ungraded turns and passes. */
   turnPicker?: ReactNode;
+  inPlay: boolean;
+  onRetry?: () => void;
+  onReveal?: () => void;
 };
 
 const tierMeta: Record<
@@ -95,6 +85,9 @@ export default function MistakeCard({
   arrowsVisible = true,
   onToggleArrows,
   turnPicker,
+  inPlay,
+  onRetry,
+  onReveal,
 }: Props) {
   const [detailsOpen, setDetailsOpen] = useState(false);
   const detailsId = useId();
@@ -110,7 +103,7 @@ export default function MistakeCard({
 
   const exitButton = (
     <button type="button" className="primary" onClick={onContinue ?? onDismiss}>
-      {turnPicker ? "Results" : "Skip review"}
+      {inPlay ? "Back to play" : "Results"}
     </button>
   );
 
@@ -160,6 +153,11 @@ export default function MistakeCard({
   }
   if (feedback.opening_book_applied) footerTags.push("opening book");
 
+  const riskLesson = feedback.your_risk && feedback.best_risk
+    ? hitLesson(feedback.your_risk, feedback.best_risk) : null;
+  const insight = feedback.explanation?.best_reasons[0] ??
+    (riskLesson ? null : feedback.explanation?.your_drawbacks[0]) ??
+    (riskLesson ? null : "Compare the two plays to see where the checkers finish.");
   const details = (
     <div
       id={detailsId}
@@ -185,129 +183,98 @@ export default function MistakeCard({
         </button>
       </div>
 
-      <div className="mistake-card-loss">
-        <span className="mistake-card-loss-sign">−</span>
-        <span className="mistake-card-loss-num">{formatLoss(feedback.equity_loss)}</span>
+      <div className="coach-takeaway">
+        {onReveal ? <p>Can you find a stronger play with the same dice? Your original move stays in the match.</p>
+          : insight && <p>{insight}</p>}
+        {!onReveal && riskLesson && <p>{riskLesson}</p>}
       </div>
-      <div className="mistake-card-loss-label">equity lost on this move</div>
-
-      {typeof feedback.best_win_probability === "number" &&
-      typeof feedback.your_win_probability === "number" ? (
-        // Both win probabilities are already from the moving player's POV.
-        // The backend's engine.py _flip_post_move_eval (and gnubg's own
-        // best_move() return) ensure that — so display them raw and use
-        // best - your as the win-prob lost by the mistake.
-        <div className="mistake-card-winloss">
-          <span className="mistake-card-winloss-lbl">Win % lost</span>
-          <span className="mistake-card-winloss-num">
-            −{Math.max(0, (feedback.best_win_probability - feedback.your_win_probability) * 100).toFixed(0)}%
-          </span>
-          <span className="mistake-card-winloss-detail">
-            {formatPct(feedback.your_win_probability)} → {formatPct(feedback.best_win_probability)}
-          </span>
-        </div>
-      ) : null}
-
-      <div className="mistake-card-moves">
-        <div className="mistake-card-move-line">
-          <div>
-            <div className="mistake-card-move-lbl">{yourLabel}</div>
-            <div className="mistake-card-move-play">{formatMove(feedback.your_move)}</div>
-          </div>
-          <div className="mistake-card-move-eq">
-            <div>{formatEquity(feedback.your_equity)}</div>
-            {typeof feedback.your_win_probability === "number" ? (
-              <div className="mistake-card-move-win">
-                {formatPct(feedback.your_win_probability)} win
-              </div>
-            ) : null}
-          </div>
-        </div>
-        <div className="mistake-card-move-line mistake-card-move-best">
-          <div>
-            <div className="mistake-card-move-lbl">{bestLabel}</div>
-            <div className="mistake-card-move-play">{formatMove(feedback.best_move)}</div>
-          </div>
-          <div className="mistake-card-move-eq">
-            <div>{formatEquity(feedback.best_equity)}</div>
-            {typeof feedback.best_win_probability === "number" ? (
-              <div className="mistake-card-move-win">
-                {formatPct(feedback.best_win_probability)} win
-              </div>
-            ) : null}
-          </div>
-        </div>
-        {onToggleArrows && (
-          <div className="review-key-note">
-            Dots show where checkers start and land. Two dots mean both plays use that point.
-          </div>
-        )}
-      </div>
-
-      {feedback.explanation &&
-      (feedback.explanation.best_reasons.length > 0 ||
-        feedback.explanation.your_drawbacks.length > 0) ? (
-        <div className="mistake-card-why">
-          {feedback.explanation.best_reasons.length > 0 ? (
-            <div className="mistake-card-why-block mistake-card-why-best">
-              <div className="mistake-card-why-lbl">Why the best move works</div>
-              <ul>
-                {feedback.explanation.best_reasons.map((reason, i) => (
-                  <li key={`best-${i}`}>{reason}</li>
-                ))}
-              </ul>
+      {onRetry && (
+        <button type="button" className="primary retry-position" onClick={onRetry}>Try again</button>
+      )}
+      {onReveal ? (
+        <button type="button" className="show-answer" onClick={onReveal}>Show answer</button>
+      ) : <>
+        <div className="mistake-card-moves">
+          <div className="mistake-card-move-line">
+            <div>
+              <div className="mistake-card-move-lbl">{yourLabel}</div>
+              <div className="mistake-card-move-play">{formatMove(feedback.your_move)}</div>
             </div>
-          ) : null}
-          {feedback.explanation.your_drawbacks.length > 0 ? (
-            <div className="mistake-card-why-block mistake-card-why-your">
-              <div className="mistake-card-why-lbl">Why your move falls short</div>
-              <ul>
-                {feedback.explanation.your_drawbacks.map((reason, i) => (
-                  <li key={`your-${i}`}>{reason}</li>
-                ))}
-              </ul>
+            <div className="mistake-card-move-eq">
+              {typeof feedback.your_win_probability === "number" ? (
+                <div className="mistake-card-move-win">
+                  {formatPct(feedback.your_win_probability)} win
+                </div>
+              ) : null}
             </div>
+          </div>
+          <div className="mistake-card-move-line mistake-card-move-best">
+            <div>
+              <div className="mistake-card-move-lbl">{bestLabel}</div>
+              <div className="mistake-card-move-play">{formatMove(feedback.best_move)}</div>
+            </div>
+            <div className="mistake-card-move-eq">
+              {typeof feedback.best_win_probability === "number" ? (
+                <div className="mistake-card-move-win">
+                  {formatPct(feedback.best_win_probability)} win
+                </div>
+              ) : null}
+            </div>
+          </div>
+          {onToggleArrows && (
+            <div className="review-key-note">
+              Dots show where checkers start and land. Two dots mean both plays use that point.
+            </div>
+          )}
+        </div>
+
+        <details className="coach-details">
+          <summary>Analysis details</summary>
+          <p>Equity lost <b>{formatLoss(feedback.equity_loss)}</b></p>
+          <p>Played {formatEquity(feedback.your_equity)} · Best {formatEquity(feedback.best_equity)}</p>
+          {feedback.explanation?.best_reasons.slice(1).map((reason, i) => <p key={i}>{reason}</p>)}
+          {feedback.explanation?.your_drawbacks.filter(reason =>
+            reason !== insight && !(riskLesson && reason.startsWith("Your opponent can hit on"))
+          ).map((reason, i) => <p key={i}>{reason}</p>)}
+        </details>
+
+        <div className="mistake-card-actions">
+          {onReplayBest ? (
+            <button
+              type="button"
+              className="mistake-card-btn mistake-card-btn-primary"
+              onClick={() => {
+                setDetailsOpen(false);
+                onReplayBest();
+              }}
+            >
+              Replay best
+            </button>
+          ) : null}
+          {onReplayYour ? (
+            <button
+              type="button"
+              className="mistake-card-btn mistake-card-btn-secondary"
+              onClick={() => {
+                setDetailsOpen(false);
+                onReplayYour();
+              }}
+            >
+              {turnPicker ? "Replay move" : "Replay my move"}
+            </button>
+          ) : null}
+          {onToggleArrows ? (
+            <button
+              type="button"
+              className="mistake-card-btn mistake-card-btn-ghost"
+              onClick={onToggleArrows}
+              aria-pressed={arrowsVisible}
+            >
+              {arrowsVisible ? "Hide on board" : "Show on board"}
+            </button>
           ) : null}
         </div>
-      ) : null}
-
-      <div className="mistake-card-actions">
-        {onReplayBest ? (
-          <button
-            type="button"
-            className="mistake-card-btn mistake-card-btn-primary"
-            onClick={() => {
-              setDetailsOpen(false);
-              onReplayBest();
-            }}
-          >
-            Replay best
-          </button>
-        ) : null}
-        {onReplayYour ? (
-          <button
-            type="button"
-            className="mistake-card-btn mistake-card-btn-secondary"
-            onClick={() => {
-              setDetailsOpen(false);
-              onReplayYour();
-            }}
-          >
-            {turnPicker ? "Replay move" : "Replay my move"}
-          </button>
-        ) : null}
-        {onToggleArrows ? (
-          <button
-            type="button"
-            className="mistake-card-btn mistake-card-btn-ghost"
-            onClick={onToggleArrows}
-            aria-pressed={arrowsVisible}
-          >
-            {arrowsVisible ? "Hide on board" : "Show on board"}
-          </button>
-        ) : null}
-      </div>
-
+      </>}
       {onContinue ? (
         <div className="mistake-card-actions mistake-card-actions-continue">
           <button
@@ -315,7 +282,7 @@ export default function MistakeCard({
             className="mistake-card-btn mistake-card-btn-continue"
             onClick={onContinue}
           >
-            {turnPicker ? "Back to results" : "Back to play"}
+            {inPlay ? "Back to play" : "Back to results"}
           </button>
         </div>
       ) : null}
@@ -334,6 +301,7 @@ export default function MistakeCard({
     <>
       <div className={turnPicker ? "review-bar match-controls" : "review-bar"} role="group" aria-label="Move review">
         {turnPicker}
+        {onReveal && onRetry && <button type="button" onClick={onRetry}>Try again</button>}
         {onToggleArrows && arrowsVisible && (
           <div className="review-keys">
             {yourLabel}

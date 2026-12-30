@@ -1,12 +1,26 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { deviceSeed, type diceRecord } from "./diceRecord";
 
 export type User = { id: string; username: string; rating: number };
+export type FriendMatch = {
+  lobby_code: string;
+  game_id: string;
+  opponent: string;
+  score: number;
+  opponent_score: number;
+  match_length: number;
+  your_turn: boolean;
+  action: "move" | "double" | "resignation" | "finished";
+};
 type Directory = {
   user: User | null;
   friends: User[];
   incoming: User[];
   outgoing: User[];
-  invites: { lobby_code: string; host: User; match_length: number }[];
+  invites: { lobby_code: string; host: User; match_length: number; by_turn?: boolean }[];
+  sent: { lobby_code: string; friend: User; match_length: number; by_turn: boolean }[];
+  matches: FriendMatch[];
+  recent: FriendMatch[];
   opponents: {
     user: User;
     wins: number;
@@ -17,11 +31,12 @@ type Directory = {
 };
 const empty: Directory = {
   user: null, friends: [], incoming: [], outgoing: [], invites: [], opponents: [],
+  sent: [], matches: [], recent: [],
 };
 type Request = <T>(path: string, init?: RequestInit) => Promise<T>;
 export type Social = ReturnType<typeof useSocial>;
 
-export function useSocial(apiBase: string, api: Request, inLobby: boolean) {
+export function useSocial(apiBase: string, api: Request, inLobby: boolean, ledger: ReturnType<typeof diceRecord>) {
   const key = "tolleh_session_v1:" + apiBase;
   const [token, setToken] = useState<string | null>(null);
   const [directory, setDirectory] = useState(empty);
@@ -91,7 +106,7 @@ export function useSocial(apiBase: string, api: Request, inLobby: boolean) {
       try {
         const data = await online<Directory>("/social");
         if (active && version.current === current) {
-          setDirectory(data);
+          setDirectory({ ...empty, ...data });
           setSyncError(null);
         }
       } catch (e) {
@@ -129,8 +144,23 @@ export function useSocial(apiBase: string, api: Request, inLobby: boolean) {
     }
   }
 
+  async function prepareDice() {
+    const response = await api<{ commitment: string }>("/dice/commit", { method: "POST" });
+    if (!/^[0-9a-f]{64}$/.test(response.commitment)) throw new Error("Invalid dice commitment.");
+    return { commitment: response.commitment, client_seed: deviceSeed() };
+  }
+
   return {
     ...directory, loading, busy, online, error: error ?? syncError,
+    prepareDice, ledger,
+    inviteByTurn: (friend: User, matchLength: number) => act(async () => {
+      const dice = await prepareDice();
+      const room = await online<{ lobby_code: string }>("/lobbies", {
+        method: "POST",
+        body: JSON.stringify({ friend_id: friend.id, match_length: matchLength, by_turn: true, dice }),
+      });
+      ledger.rememberHost(room.lobby_code, dice);
+    }),
     clearError: () => setError(null),
     signIn: (register: boolean, username: string, password: string) => act(async () => {
       const session = await api<{ token: string; user: User }>(

@@ -32,13 +32,15 @@ type Props = {
   name: (player: PlayerColor) => string;
   onScreen: (screen: Props["screen"]) => void;
   onLeave: () => void;
+  saved: boolean;
+  onSettings: () => void;
   onDecision: (multiplier: 1 | 2, accept?: boolean) => Promise<void>;
 };
 
 const points = (n: number) => `${n} ${n === 1 ? "point" : "points"}`;
 
 export default function GameMenu({
-  game, screen, waiting, canResign, draft, busy, name, onScreen, onLeave, onDecision,
+  game, screen, waiting, canResign, draft, busy, name, onScreen, onLeave, onDecision, saved, onSettings,
 }: Props) {
   const previous = useRef(game);
   const [notice, setNotice] = useState("");
@@ -116,9 +118,10 @@ export default function GameMenu({
       {screen === "menu" && !offer ? (
         <div className="game-menu-actions">
           <button className="primary" onClick={close}>Back to game</button>
+          <button onClick={onSettings}>Table settings</button>
           <button disabled={!canResign} onClick={() => onScreen("resign")}>Resign game</button>
           {!canResign && <small>You can resign on your turn.</small>}
-          <button className="cube-inspect" disabled={busy} onClick={onLeave}>Leave match</button>
+          <button className="cube-inspect" disabled={busy} onClick={onLeave}>{saved ? "Save & leave" : "Leave match"}</button>
         </div>
       ) : (
         <>

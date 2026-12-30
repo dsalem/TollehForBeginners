@@ -1,11 +1,13 @@
 import type { PlayerColor } from "../lib/boardAdapter";
 import { compareLuck, impact, signedPoints, type MatchLuck as Analysis } from "../lib/matchLuck";
 import styles from "./MatchLuck.module.css";
+import WinChart from "./WinChart";
 
 type Props = {
   hasResignations: boolean;
   analysis: Analysis | "failed" | null;
-  history: { player: PlayerColor }[];
+  history: { player: PlayerColor; game_number?: number }[];
+  openings?: number[];
   first: PlayerColor;
   winner: PlayerColor;
   names: Record<PlayerColor, string>;
@@ -17,6 +19,7 @@ export default function MatchLuck({
   analysis,
   hasResignations,
   history,
+  openings,
   names,
   first,
   winner,
@@ -57,6 +60,8 @@ export default function MatchLuck({
         )}
       </h2>
       <p>Estimated {analysis.basis} win chance · percentage points</p>
+      <WinChart analysis={analysis} history={history} openings={openings} first={first}
+        name={names[first]} onTurn={onTurn} />
       <table aria-label="Estimated effects on win chance">
         <thead>
           <tr>

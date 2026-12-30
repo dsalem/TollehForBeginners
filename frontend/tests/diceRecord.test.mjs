@@ -12,6 +12,31 @@ test("do not verify a match using an unobserved starting commitment", () => {
   assert.equal(diceRecord("api").observe("match", end, [opening], true), null);
 });
 
+test("restore an earlier async invite and retain each match's first receipt", (t) => {
+  const data = new Map();
+  globalThis.window = {
+    localStorage: {
+      getItem: (k) => data.get(k),
+      setItem: (k, v) => data.set(k, v),
+    },
+  };
+  t.after(() => { delete globalThis.window; });
+  const first = diceRecord("api");
+  first.rememberHost("ABC123", start);
+  first.pin("local", start);
+  first.observe("local", proof, [opening], false);
+  const combined = { ...proof, client_seed: start.client_seed + ":" + "ef".repeat(32) };
+  const later = diceRecord("api");
+  later.restoreHost("ABC123", "async", combined.client_seed);
+  assert.equal(later.observe("async", combined, [opening], false).failed, false);
+  assert.equal(later.observe("local", proof, [], false).rolls.length, 1);
+  later.restoreHost("UNKNOWN", "other", combined.client_seed);
+  assert.equal(later.observe("other", combined, [], false), null);
+  const third = diceRecord("api");
+  third.restoreHost("ABC123", "async", "replaced:seed");
+  assert.equal(third.observe("async", combined, [opening], false).failed, false);
+});
+
 test("persist the original device receipt across retries and reloads", (t) => {
   const data = new Map();
   globalThis.window = {

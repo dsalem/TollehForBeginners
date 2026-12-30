@@ -228,6 +228,18 @@ def are_friends(id1: str, id2: str) -> bool:
     return bool(row and row["accepted"])
 
 
+def match_players(white_id: str, black_id: str) -> tuple[User, User]:
+    """Record both ratings as of pairing, even if the challenge was sent days ago."""
+    with _database() as db:
+        rows = db.execute(
+            "SELECT id, username, rating FROM users WHERE id IN (?, ?)", (white_id, black_id)
+        )
+        players = {row["id"]: User(**row) for row in rows}
+    if len(players) != 2:
+        raise HTTPException(409, "Both accounts must be available to start this match.")
+    return players[white_id], players[black_id]
+
+
 def _list(db: sqlite3.Connection, user_id: str) -> FriendList:
     result = FriendList(friends=[], incoming=[], outgoing=[])
     rows = db.execute(

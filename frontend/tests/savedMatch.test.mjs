@@ -48,6 +48,18 @@ test("corrupt match data and incomplete seats are ignored", (t) => {
   assert.equal(saved.load(), null);
 });
 
+test("an account match preserves a local save or an older guest seat", (t) => {
+  const saved = setup(t);
+  saved.save(first);
+  saved.save(second, true);
+  assert.deepEqual(saved.load(), first);
+  saved.forget(first.gameId);
+  saved.save(second, true);
+  assert.deepEqual(saved.load(), second);
+  saved.save({ ...second, gameId: first.gameId }, true);
+  assert.deepEqual(saved.load(), second);
+});
+
 test("unavailable browser storage does not interrupt play", (t) => {
   const saved = setup(t);
   Object.defineProperty(window, "localStorage", {

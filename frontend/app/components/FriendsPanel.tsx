@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import type { Social, User } from "../lib/useSocial";
+import type { FriendMatch, Social, User } from "../lib/useSocial";
 import styles from "./FriendsPanel.module.css";
 
 type MatchLength = 1 | 3 | 5 | 7 | 9;
@@ -87,10 +87,20 @@ function score(record?: Social["opponents"][number]) {
   return `${record.wins}W / ${record.losses}L · ${record.points_for}–${record.points_against} points`;
 }
 
+export function turnLabel(match: FriendMatch) {
+  if (match.action === "finished") return match.score > match.opponent_score ? "Won" : "Lost";
+  if (!match.your_turn) return "Their turn";
+  if (match.action === "double") return "Respond to double";
+  if (match.action === "resignation") return "Respond to resignation";
+  return "Your turn";
+}
+
 export default function FriendsPanel({
   social, isBusy, matchLength, setMatchLength, onInvite, onJoin,
 }: Props) {
-  const { user, invites, incoming, outgoing, friends, opponents } = social;
+  const { user, invites, incoming, outgoing, friends, opponents, matches, recent, sent } = social;
+  const [byTurn, setByTurn] = useState(false);
+  const [notice, setNotice] = useState("");
   const disabled = isBusy || social.busy;
   if (!user) {
     if (social.loading) return <p role="status">Checking your account…</p>;
@@ -102,6 +112,20 @@ export default function FriendsPanel({
   for (const friend of friends) status.set(friend.id, "Friend");
   for (const request of outgoing) status.set(request.id, "Sent");
   for (const request of incoming) status.set(request.id, "Pending");
+
+  const renderMatch = (match: FriendMatch) => (
+    <div key={match.game_id} className={styles.row}>
+      <div className={styles.player}>
+        <strong>@{match.opponent}</strong> <span>{turnLabel(match)}</span>
+        <small>{match.score}–{match.opponent_score} · First to {match.match_length}</small>
+      </div>
+      <button
+        className={match.your_turn ? "primary" : undefined}
+        disabled={disabled}
+        onClick={() => onJoin(match.lobby_code)}
+      >{match.action === "finished" ? "Results" : match.your_turn ? "Play" : "View"}</button>
+    </div>
+  );
 
   return (
     <div className={styles.panel}>
@@ -119,12 +143,19 @@ export default function FriendsPanel({
         </details>
       </div>
       {social.error && <p role="alert">{social.error}</p>}
+      {matches.length > 0 && (
+        <section>
+          <h2>In progress</h2>
+          <small>Sign in on any device. Play within 7 days of the last move.</small>
+          {[...matches].sort((a, b) => Number(b.your_turn) - Number(a.your_turn)).map(renderMatch)}
+        </section>
+      )}
       {invites.length > 0 && (
         <section aria-label="Match invites" aria-live="polite">
           <h2>Match invites</h2>
-          {invites.map(({ lobby_code, host, match_length }) => (
+          {invites.map(({ lobby_code, host, match_length, by_turn }) => (
             <div key={lobby_code} className={styles.row}>
-              <Player user={host} note={`First to ${match_length}`} />
+              <Player user={host} note={`First to ${match_length} · ${by_turn ? "Play by turns" : "Live"}`} />
               <button
                 className="primary"
                 disabled={disabled}
@@ -136,6 +167,20 @@ export default function FriendsPanel({
                 aria-label={`Decline ${host.username}’s invite`}
                 onClick={() => social.decline(lobby_code)}
               >Decline</button>
+            </div>
+          ))}
+        </section>
+      )}
+      {sent.length > 0 && (
+        <section>
+          <h2>Waiting for a reply</h2>
+          {sent.map(({ friend, lobby_code, match_length, by_turn }) => (
+            <div key={lobby_code} className={styles.row}>
+              <Player user={friend} note={`First to ${match_length} · ${by_turn ? "Play by turns" : "Live"}`} />
+              <button disabled={disabled} onClick={() => {
+                setNotice("");
+                void social.decline(lobby_code);
+              }}>Cancel invite</button>
             </div>
           ))}
         </section>
@@ -202,16 +247,30 @@ export default function FriendsPanel({
               ))}
             </select>
           </div>
-          <small>Your wins, losses and points. Your score comes first.</small>
+          <div className={styles.pace} role="group" aria-label="Challenge type">
+            <button aria-pressed={!byTurn} onClick={() => setByTurn(false)}>Live</button>
+            <button aria-pressed={byTurn} onClick={() => setByTurn(true)}>Play by turns</button>
+          </div>
+          <small>{byTurn
+            ? "Invite a friend for 7 days. Take turns on your own time from Friends."
+            : "Keep the tab open while your friend joins. Live invites last 5 minutes."}</small>
+          {notice && <p role="status">{notice}</p>}
           {friends.map((friend) => (
             <div key={friend.id} className={styles.row}>
               <Player user={friend} note={score(records.get(friend.id))} />
               <button
                 className="primary"
-                disabled={disabled}
-                aria-label={`Challenge ${friend.username}`}
-                onClick={() => onInvite(friend)}
-              >Challenge</button>
+                disabled={disabled || sent.some((item) => item.friend.id === friend.id)
+                  || invites.some((item) => item.host.id === friend.id)}
+                aria-label={`${byTurn ? "Invite" : "Challenge"} ${friend.username}`}
+                onClick={async () => {
+                  if (!byTurn) return onInvite(friend);
+                  setNotice("");
+                  if (await social.inviteByTurn(friend, matchLength)) {
+                    setNotice(`Invited @${friend.username}. You can leave this screen.`);
+                  }
+                }}
+              >{byTurn ? "Invite" : "Challenge"}</button>
               <button
                 className={styles.remove}
                 title="Remove friend"
@@ -231,6 +290,12 @@ export default function FriendsPanel({
         </section>
       ) : !outgoing.length && !incoming.length && (
         <p>Send a friend request by username. Once they accept, you can challenge them here.</p>
+      )}
+      {recent.length > 0 && (
+        <details className={styles.history}>
+          <summary>Recent results · {recent.length}</summary>
+          {recent.map(renderMatch)}
+        </details>
       )}
       {opponents.length > 0 && (
         <details className={styles.history}>

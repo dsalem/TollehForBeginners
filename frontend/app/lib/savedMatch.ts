@@ -33,7 +33,10 @@ export function matchStorage(apiBase: string) {
     }
   }
 
-  function save(match: SavedMatch) {
+  function save(match: SavedMatch, accountBound = false) {
+    // Games listed in Friends can be recovered without this browser.
+    // Preserve an existing local game or guest seat when checking a friend’s turn.
+    if (accountBound && load()) return;
     try {
       window.localStorage.setItem(key, JSON.stringify(match));
     } catch {

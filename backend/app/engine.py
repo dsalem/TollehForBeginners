@@ -11,6 +11,7 @@ import sys
 import threading
 from typing import Any
 
+from . import bearoff
 from .domain import BoardState, DiceRoll, PlayerColor, TurnMove
 
 try:
@@ -317,9 +318,19 @@ def _made_point_count(board_state: BoardState, player: PlayerColor) -> int:
 class DummyEngine(BackgammonEngine):
     """Simple heuristic evaluator used until a stronger engine is integrated."""
 
+    @staticmethod
+    def _small_race(board: BoardState, player: PlayerColor, *, on_roll: bool) -> EvaluationResult | None:
+        win = bearoff.win_chance(board, player, on_roll=on_roll)
+        if win is None:
+            return None
+        return EvaluationResult(2 * win - 1, win, 0, 0, 1 - win, 0, 0)
+
     def evaluate_position(
         self, board_state: BoardState, player_color: PlayerColor
     ) -> EvaluationResult:
+        exact = self._small_race(board_state, player_color, on_roll=True)
+        if exact:
+            return exact
         opponent = BoardState.opponent(player_color)
 
         player_borne_off = board_state.borne_off_counts[player_color]
@@ -337,6 +348,13 @@ class DummyEngine(BackgammonEngine):
         player_made_points = _made_point_count(board_state, player_color)
         opponent_made_points = _made_point_count(board_state, opponent)
         made_point_diff = player_made_points - opponent_made_points
+
+        # Single checkers cannot be hit after the sides have passed each other.
+        if not any(board_state.bar_counts.values()):
+            white_back = max((i for i, p in enumerate(board_state.points) if p.owner == PlayerColor.WHITE), default=-1)
+            black_back = next((i for i, p in enumerate(board_state.points) if p.owner == PlayerColor.BLACK), 24)
+            if white_back < black_back:
+                blot_diff = made_point_diff = 0
 
         bar_diff = board_state.bar_counts[opponent] - board_state.bar_counts[player_color]
 
@@ -365,6 +383,10 @@ class DummyEngine(BackgammonEngine):
             0.005 + 0.01 * max(0, -bar_diff) + 0.005 * max(0, -made_point_diff)
         )
 
+        if opponent_borne_off:
+            gammon_win_probability = backgammon_win_probability = 0.0
+        if player_borne_off:
+            gammon_lose_probability = backgammon_lose_probability = 0.0
         gammon_win_probability = min(gammon_win_probability, win_probability * 0.65)
         backgammon_win_probability = min(backgammon_win_probability, win_probability * 0.3)
         gammon_lose_probability = min(gammon_lose_probability, lose_probability * 0.65)
@@ -403,7 +425,9 @@ class DummyEngine(BackgammonEngine):
             for single_move in legal_move.moves:
                 resulting_board.apply_single_checker_move(single_move)
 
-            evaluation = self.evaluate_position(resulting_board, player_color)
+            evaluation = self._small_race(resulting_board, player_color, on_roll=False)
+            if evaluation is None:
+                evaluation = self.evaluate_position(resulting_board, player_color)
             candidates.append(
                 MoveCandidate(
                     move=legal_move,
@@ -541,7 +565,9 @@ class GnuBgEngine(DummyEngine):
             after = board_state_before_move.copy()
             for step in move.moves:
                 after.apply_single_checker_move(step)
-            evaluation = self._fallback_engine.evaluate_position(after, player_color)
+            evaluation = DummyEngine._small_race(after, player_color, on_roll=False)
+            if evaluation is None:
+                evaluation = self._fallback_engine.evaluate_position(after, player_color)
             return [MoveCandidate(move, after, evaluation, evaluation.equity)]
 
         rows = self.board_state_to_gnubg_board(board_state_before_move, player_color)

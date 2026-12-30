@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 import TableIllustration from "./TableIllustration";
-import FriendsPanel from "./FriendsPanel";
+import FriendsPanel, { turnLabel } from "./FriendsPanel";
+import styles from "./FriendsPanel.module.css";
 import type { Social, User } from "../lib/useSocial";
 import type { ComputerDifficulty } from "../lib/difficulty";
 
@@ -30,6 +31,8 @@ type Props = {
   joinCodeInput: string;
   setJoinCodeInput: (s: string) => void;
   onPlayComputer: () => void;
+  onLearn: () => void;
+  onDaily: () => void;
   onPlayLocal: () => void;
   onCreateOnline: () => void;
   onJoinOnline: () => void;
@@ -55,6 +58,8 @@ export default function StartGameOverlay({
   joinCodeInput,
   setJoinCodeInput,
   onPlayComputer,
+  onLearn,
+  onDaily,
   onPlayLocal,
   onCreateOnline,
   onJoinOnline,
@@ -65,6 +70,8 @@ export default function StartGameOverlay({
   const [showFriends, setShowFriends] = useState(false);
   const [copied, setCopied] = useState(false);
   const invite = social.invites[0];
+  const ready = social.matches.filter((match) => match.your_turn);
+  const next = ready[0];
   const requests = social.incoming.length;
   const switchView = () => {
     setShowFriends(!showFriends);
@@ -149,9 +156,16 @@ export default function StartGameOverlay({
             {invite && (
               <div className="challenge-notice" role="status">
                 <p><strong>@{invite.host.username}</strong> challenged you to a match.
-                  {" "}First to {invite.match_length}.</p>
+                  {" "}First to {invite.match_length} · {invite.by_turn ? "Play by turns" : "Live"}</p>
                 <button disabled={isBusy} onClick={() => onAcceptInvite(invite.lobby_code)}>Join</button>
                 <button disabled={isBusy} onClick={switchView}>Invites</button>
+              </div>
+            )}
+            {next && (
+              <div className="challenge-notice" role="status">
+                <p><strong>{turnLabel(next)}</strong> against @{next.opponent} · {next.score}–{next.opponent_score}</p>
+                <button className="primary" disabled={isBusy} onClick={() => onAcceptInvite(next.lobby_code)}>Play turn</button>
+                <button disabled={isBusy} onClick={switchView}>Matches ({social.matches.length})</button>
               </div>
             )}
             {onResume && (
@@ -258,6 +272,21 @@ export default function StartGameOverlay({
                     : "Play vs computer"}
               <span aria-hidden>→</span>
             </button>
+            <div className={styles.learn} role="group" aria-label="Learn backgammon">
+              <button disabled={isBusy} onClick={onLearn}>
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden>
+                  <path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/>
+                </svg>
+                Learn &amp; practice
+              </button>
+              <button disabled={isBusy} onClick={onDaily}>
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                  <rect x="3" y="5" width="18" height="16" rx="3"/>
+                  <path d="M3 10h18M8 3v4m8-4v4m-7 8 2 2 4-4"/>
+                </svg>
+                Daily puzzle
+              </button>
+            </div>
             {mode === "Online" && (
               <form
                 className="join"
@@ -294,6 +323,7 @@ export default function StartGameOverlay({
                 Friends &amp; ratings
                 <small>{social.user ? `@${social.user.username} · ${social.user.rating} Elo`
                   : social.loading ? "Checking account…" : "Sign in or create an account"}</small>
+                {!!social.matches.length && <small>{social.matches.length} in progress · {ready.length} to play</small>}
               </span>
               {requests > 0 && <b aria-label={`${requests} friend requests`}>{requests}</b>}
               <span aria-hidden>›</span>
