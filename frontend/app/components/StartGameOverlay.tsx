@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import TableIllustration from "./TableIllustration";
 import FriendsPanel, { turnLabel } from "./FriendsPanel";
 import styles from "./FriendsPanel.module.css";
@@ -24,16 +24,19 @@ type Props = {
   waitingCode: string | null;
   onCancel: () => void;
   onResume?: () => void;
+  onResumeOffline?: () => void;
+  disconnected: boolean;
+  offlineReady: boolean;
   matchLength: 1 | 3 | 5 | 7 | 9;
   setMatchLength: (n: 1 | 3 | 5 | 7 | 9) => void;
   computerDifficulty: ComputerDifficulty;
   setComputerDifficulty: (d: ComputerDifficulty) => void;
   joinCodeInput: string;
   setJoinCodeInput: (s: string) => void;
-  onPlayComputer: () => void;
+  onPlayComputer: (offline: boolean) => void;
   onLearn: () => void;
   onDaily: () => void;
-  onPlayLocal: () => void;
+  onPlayLocal: (offline: boolean) => void;
   onCreateOnline: () => void;
   onJoinOnline: () => void;
   stats?: GameStats;
@@ -51,6 +54,9 @@ export default function StartGameOverlay({
   waitingCode,
   onCancel,
   onResume,
+  onResumeOffline,
+  disconnected,
+  offlineReady,
   matchLength,
   setMatchLength,
   computerDifficulty,
@@ -68,6 +74,14 @@ export default function StartGameOverlay({
 }: Props) {
   const [mode, setMode] = useState("Computer");
   const [showFriends, setShowFriends] = useState(false);
+  const [preferOffline, setPreferOffline] = useState(false);
+  const offline = disconnected || preferOffline;
+  useEffect(() => {
+    if (disconnected) {
+      setShowFriends(false);
+      setMode(previous => previous === "Online" ? "Local" : previous);
+    }
+  }, [disconnected]);
   const [copied, setCopied] = useState(false);
   const invite = social.invites[0];
   const ready = social.matches.filter((match) => match.your_turn);
@@ -152,8 +166,13 @@ export default function StartGameOverlay({
           </>
         ) : (
           <>
-            <h1>New game</h1>
-            {invite && (
+            <div className="setup-title">
+              <h1>New game</h1>
+              <small className="offline-ready" role="status">
+                {disconnected ? "You’re offline" : offlineReady ? "✓ Available offline" : null}
+              </small>
+            </div>
+            {!disconnected && invite && (
               <div className="challenge-notice" role="status">
                 <p><strong>@{invite.host.username}</strong> challenged you to a match.
                   {" "}First to {invite.match_length} · {invite.by_turn ? "Play by turns" : "Live"}</p>
@@ -161,16 +180,21 @@ export default function StartGameOverlay({
                 <button disabled={isBusy} onClick={switchView}>Invites</button>
               </div>
             )}
-            {next && (
+            {!disconnected && next && (
               <div className="challenge-notice" role="status">
                 <p><strong>{turnLabel(next)}</strong> against @{next.opponent} · {next.score}–{next.opponent_score}</p>
                 <button className="primary" disabled={isBusy} onClick={() => onAcceptInvite(next.lobby_code)}>Play turn</button>
                 <button disabled={isBusy} onClick={switchView}>Matches ({social.matches.length})</button>
               </div>
             )}
+            {onResumeOffline && (
+              <button disabled={isBusy} onClick={onResumeOffline}>
+                Resume offline match
+              </button>
+            )}
             {onResume && (
-              <button disabled={isBusy || social.loading} onClick={onResume}>
-                Resume match
+              <button disabled={isBusy || social.loading || disconnected} onClick={onResume}>
+                {disconnected ? "Reconnect to resume server match" : onResumeOffline ? "Resume server match" : "Resume match"}
               </button>
             )}
             <div className="modes" role="group" aria-label="Play mode">
@@ -178,7 +202,7 @@ export default function StartGameOverlay({
                 <button
                   key={name}
                   aria-pressed={mode === name}
-                  disabled={isBusy}
+                  disabled={isBusy || (name === "Online" && disconnected)}
                   onClick={() => {
                     setMode(name);
                     clearError();
@@ -252,14 +276,25 @@ export default function StartGameOverlay({
                 ))}
               </div>
             </fieldset>
+            {mode !== "Online" && (
+              <label className="offline-choice">
+                <input type="checkbox" checked={offline} disabled={disconnected || isBusy}
+                  onChange={(event) => { setPreferOffline(event.target.checked); clearError(); }} />
+                <span>Play offline
+                  <small>{offline
+                    ? mode === "Computer" ? "Basic opponent and hints · Saved on this device" : "Pass and play · Saved on this device"
+                    : "Start a game you can finish without internet."}</small>
+                </span>
+              </label>
+            )}
             <button
               className="primary"
-              disabled={isBusy || (mode === "Online" && social.loading)}
+              disabled={isBusy || (mode === "Online" && (social.loading || disconnected))}
               onClick={
                 mode === "Computer"
-                  ? onPlayComputer
+                  ? () => onPlayComputer(offline)
                   : mode === "Local"
-                    ? onPlayLocal
+                    ? () => onPlayLocal(offline)
                     : () => onCreateOnline()
               }
             >
@@ -313,7 +348,7 @@ export default function StartGameOverlay({
                 <button disabled={isBusy || social.loading || code.length !== 6}>Join</button>
               </form>
             )}
-            <button className="friends-link" onClick={switchView} disabled={isBusy}>
+            <button className="friends-link" onClick={switchView} disabled={isBusy || disconnected}>
               <svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                 strokeWidth="1.7" strokeLinecap="round" aria-hidden>
                 <circle cx="9" cy="7" r="4" />
@@ -321,7 +356,7 @@ export default function StartGameOverlay({
               </svg>
               <span>
                 Friends &amp; ratings
-                <small>{social.user ? `@${social.user.username} · ${social.user.rating} Elo`
+                <small>{disconnected ? "Connect to the internet to play friends" : social.user ? `@${social.user.username} · ${social.user.rating} Elo`
                   : social.loading ? "Checking account…" : "Sign in or create an account"}</small>
                 {!!social.matches.length && <small>{social.matches.length} in progress · {ready.length} to play</small>}
               </span>

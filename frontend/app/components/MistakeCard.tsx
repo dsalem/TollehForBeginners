@@ -146,7 +146,8 @@ export default function MistakeCard({
   );
 
   const footerTags: string[] = [];
-  if (feedback.ranking_method?.includes("fallback")) footerTags.push("Estimated with the basic evaluator");
+  if (feedback.ranking_method?.includes("fallback") || feedback.ranking_method?.startsWith("Offline"))
+    footerTags.push("Estimated with the basic evaluator");
   if (feedback.rollout_used) {
     const n = feedback.rollout_candidates_scored;
     footerTags.push(typeof n === "number" && n > 0 ? `rollout · ${n} trials` : "rollout");

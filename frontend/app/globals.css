@@ -207,6 +207,31 @@ button[aria-pressed="true"]:hover,
 }
 .setup-title {
   justify-content: space-between;
+  flex-wrap: wrap;
+}
+.offline-ready {
+  color: var(--green);
+  font-weight: 600;
+}
+.offline-choice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-weight: 600;
+  font-size: 15px;
+  cursor: pointer;
+}
+.offline-choice input {
+  width: 19px;
+  height: 19px;
+  min-height: 0;
+  margin: 0;
+  flex-shrink: 0;
+  accent-color: var(--green);
+}
+.offline-choice small {
+  display: block;
+  margin-top: 2px;
 }
 .challenge-notice {
   flex-wrap: wrap;

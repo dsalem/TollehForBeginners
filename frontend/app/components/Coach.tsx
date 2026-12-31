@@ -1,26 +1,32 @@
 import { useEffect, useRef, useState } from "react";
-import type { PlayerColor } from "../lib/boardAdapter";
+import type { BoardState, PlayerColor } from "../lib/boardAdapter";
+import { offlineRisk } from "../lib/offlineRisk";
 import { gameLabel, hitChance, type HitRisk, type GameResult } from "../lib/coaching";
 
 type RiskProps = {
+  offlineBoard: BoardState | null;
   body: string;
   request: (path: string, init: RequestInit) => Promise<HitRisk>;
   complete: boolean;
 };
 
-export function useRiskPreview({ body, request, complete }: RiskProps) {
+export function useRiskPreview({ body, request, complete, offlineBoard }: RiskProps) {
   const [result, setResult] = useState<{ body: string; risk: HitRisk | null }>();
   useEffect(() => {
     if (!body) return;
     let current = true;
     const timer = window.setTimeout(() => {
+      if (offlineBoard) {
+        setResult({ body, risk: offlineRisk(offlineBoard, "WHITE") });
+        return;
+      }
       request("/practice/risk", { method: "POST", body }).then(
         risk => { if (current) setResult({ body, risk }); },
         () => { if (current) setResult({ body, risk: null }); },
       );
     }, 130);
     return () => { current = false; window.clearTimeout(timer); };
-  }, [body, request]);
+  }, [body, request, offlineBoard]);
   const risk = result?.body === body ? result.risk : undefined;
   if (!body) return null;
   return (

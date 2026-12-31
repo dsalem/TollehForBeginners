@@ -12,13 +12,13 @@ import StartGameOverlay from "./components/StartGameOverlay";
 import Rematch, { type ReadyRematch } from "./components/Rematch";
 import TableSettings from "./components/TableSettings";
 import { useRiskPreview, GameBreak, GameRecap } from "./components/Coach";
-import { atGameBreak, canBlockOpponent, goodPlay, type GameResult, type HitRisk } from "./lib/coaching";
+import { atGameBreak, canBlockOpponent, goodPlay } from "./lib/coaching";
 import { defaults, enableSounds, loadPreferences, pieces, savePreferences, tableSound } from "./lib/tableSettings";
 import { recordLearningMatch, recordCubeReview, type LearningStart } from "./lib/learning";
 const LearningCenter = dynamic(() => import("./components/LearningCenter"), { ssr: false });
 import MistakeCard from "./components/MistakeCard";
 import GameOverBanner from "./components/GameOverBanner";
-import GameMenu, { type Resignation } from "./components/GameMenu";
+import GameMenu from "./components/GameMenu";
 import TurnActionButton from "./components/TurnActionButton";
 import DoublingCube, { CubeRail } from "./components/DoublingCube";
 import { CubeReviewButton, CubeReviewPanel, useCubeReview } from "./components/CubeReview";
@@ -29,7 +29,6 @@ import MatchLuck from "./components/MatchLuck";
 import type { MatchLuck as LuckSummary } from "./lib/matchLuck";
 import { deviceSeed, diceRecord, type DiceStart } from "./lib/diceRecord";
 import { useDiceReport } from "./lib/useDiceReport";
-import type { DiceProof } from "./lib/verifyDice";
 import { perfFromMoveHistory } from "./lib/perfRating";
 import MistakeHistory, { type MistakeHistoryEntry } from "./components/MistakeHistory";
 import ReviewTurnPicker, { type ReviewScope } from "./components/ReviewTurnPicker";
@@ -64,134 +63,13 @@ import {
   type GameStats,
 } from "./lib/stats";
 
-type GameMode = "LOCAL" | "VS_COMPUTER" | "ONLINE_MULTIPLAYER";
-type ComputerTurnPhase = "IDLE" | "ROLLING" | "THINKING" | "MOVED";
-
-type EvaluationResultResponse = {
-  equity: number;
-  win_probability: number;
-  gammon_win_probability: number;
-  backgammon_win_probability: number;
-  lose_probability: number;
-  gammon_lose_probability: number;
-  backgammon_lose_probability: number;
-};
-
-type MoveCandidateResponse = {
-  move: TurnMoveResponse;
-  resulting_board: BoardState;
-  evaluation: EvaluationResultResponse;
-  equity: number;
-};
-
-type MoveAnalysisResponse = {
-  best_move: MoveCandidateResponse | null;
-  candidates: MoveCandidateResponse[];
-  ranking_method: string;
-  rollout_used: boolean;
-  rollout_candidates_scored: number;
-  rollout_errors?: string[] | null;
-  opening_book_applied: boolean;
-};
-
-type LegalMovesResponse =
-  | { moves: TurnMoveResponse[] }
-  | {
-      sequences: [number | null, number | null][][];
-    };
-
-type MoveQualityClass = "GOOD" | "INACCURACY" | "ERROR" | "BLUNDER";
-
-type MoveExplanationResponse = {
-  best_reasons: string[];
-  your_drawbacks: string[];
-};
-
-type PostMoveAnalysisResponse = {
-  choice_count?: number | null;
-  your_risk?: HitRisk | null;
-  best_risk?: HitRisk | null;
-  best_move: TurnMoveResponse;
-  your_move: TurnMoveResponse;
-  best_equity: number;
-  your_equity: number;
-  equity_loss: number;
-  best_win_probability?: number;
-  your_win_probability?: number;
-  classification: MoveQualityClass;
-  ranking_method: string;
-  rollout_used: boolean;
-  rollout_candidates_scored: number;
-  rollout_errors?: string[] | null;
-  opening_book_applied: boolean;
-  explanation?: MoveExplanationResponse | null;
-};
-
-type GameStateResponse = {
-  game_id: string;
-  game_results?: GameResult[];
-  players?: Partial<Record<PlayerColor, User>>;
-  rating_result?: Record<PlayerColor, { before: number; after: number }> | null;
-  dice_proof?: DiceProof | null;
-  opening_turns?: number[];
-  mode: GameMode;
-  computer_difficulty: ComputerDifficulty | null;
-  board_state: BoardState;
-  current_turn: PlayerColor;
-  computer_turn_phase: ComputerTurnPhase | null;
-  turn_number: number;
-  current_dice_roll: DiceRoll | null;
-  match_length: number;
-  score: Record<PlayerColor, number>;
-  cube_value: number;
-  cube_owner: PlayerColor | null;
-  cube_offered_by: PlayerColor | null;
-  resignation_offer?: Resignation | null;
-  resignations?: Resignation[];
-  is_crawford: boolean;
-  cube_block_reason: string | null;
-  turn_history: TurnMoveResponse[];
-  move_history: TurnHistoryEntryResponse[];
-  winner: PlayerColor | null;
-  last_computer_roll: DiceRoll | null;
-  last_computer_move: TurnMoveResponse | null;
-  post_move_analysis: PostMoveAnalysisResponse | null;
-  post_game_review: PostGameReviewResponse | null;
-};
-
-type TurnHistoryEntryResponse = {
-  match_length?: number;
-  cube_value?: number;
-  game_number?: number;
-  score_before?: Record<PlayerColor, number> | null;
-  player: PlayerColor;
-  dice_roll: DiceRoll;
-  move_played: TurnMoveResponse;
-  board_before: BoardState;
-  board_after: BoardState;
-  analysis_result: PostMoveAnalysisResponse | null;
-  timestamp: string;
-};
-
-type WorstMoveResponse = {
-  turn_index: number;
-  player: PlayerColor;
-  move_played: TurnMoveResponse;
-  equity_loss: number;
-  classification: MoveQualityClass;
-  timestamp: string;
-};
-
-type PostGameReviewResponse = {
-  total_moves: number;
-  good_moves: number;
-  inaccuracies: number;
-  errors: number;
-  blunders: number;
-  total_equity_lost: number;
-  average_equity_loss: number;
-  worst_move: WorstMoveResponse | null;
-};
+import type {
+  GameStateResponse, LegalMovesResponse, MoveAnalysisResponse, PostMoveAnalysisResponse,
+} from "./lib/gameTypes";
+import { boardHash, legalTurns as generateTurns } from "./lib/offlineRules";
+import { advanceOffline, startOffline, analyzeOffline, type OfflineMode, type OfflineGame } from "./lib/offlineMatch";
+import { offlineSave } from "./lib/offlineSave";
+import { useOfflineReady } from "./lib/useOfflineReady";
 
 type CreateLobbyResponse = {
   lobby_code: string;
@@ -238,15 +116,6 @@ function onlineMatch(joined: JoinLobbyResponse): SavedMatch {
       lobbyCode: joined.lobby_code,
     },
   };
-}
-
-/** A compact stringified hash of a board state — used to detect whether
- *  two different move sequences land on the same final position. */
-function boardHash(board: BoardState): string {
-  const points = board.points
-    .map((p) => `${p.owner === "WHITE" ? "W" : p.owner === "BLACK" ? "B" : "_"}${p.checker_count}`)
-    .join(",");
-  return `${points}|w${board.bar_counts.WHITE}b${board.bar_counts.BLACK}|W${board.borne_off_counts.WHITE}B${board.borne_off_counts.BLACK}`;
 }
 
 function moveToLabel(move: SingleCheckerMovePayload): string {
@@ -513,6 +382,26 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export default function Home() {
+  const offlineReady = useOfflineReady();
+  const [disconnected, setDisconnected] = useState(false);
+  const [offlineResume, setOfflineResume] = useState<OfflineGame | null>(null);
+  const [saveFailed, setSaveFailed] = useState(false);
+  useEffect(() => {
+    const update = () => setDisconnected(!navigator.onLine);
+    update();
+    window.addEventListener("online", update);
+    window.addEventListener("offline", update);
+    return () => {
+      window.removeEventListener("online", update);
+      window.removeEventListener("offline", update);
+    };
+  }, []);
+  function persist(next: OfflineGame) {
+    // After a conflict this tab's history has diverged. Only an explicit
+    // resume or a fresh match can safely re-enable saving.
+    if (!saveFailed || next.offline.revision === 0) setSaveFailed(!offlineSave.commit(next));
+    return next;
+  }
   const guide = useRef<HTMLDialogElement>(null);
   const [learning, setLearning] = useState<LearningStart | null>(null);
   const [preferences, setPreferences] = useState(defaults);
@@ -548,8 +437,8 @@ export default function Home() {
   const [luck, setLuck] = useState<LuckSummary | "failed" | null>(null);
   const [luckRetry, setLuckRetry] = useState(0);
   const completedId = game?.winner ? game.game_id : null;
-  const luckId = game?.move_history.length ? completedId : null;
-  const cubeReview = useCubeReview(game && game.match_length > 1 ? completedId : null, apiRequest);
+  const luckId = !game?.offline && game?.move_history.length ? completedId : null;
+  const cubeReview = useCubeReview(game && !game.offline && game.match_length > 1 ? completedId : null, apiRequest);
   useEffect(() => {
     setLuck(null);
     if (!luckId) return;
@@ -566,7 +455,7 @@ export default function Home() {
   // New games already carry these grades. Older saves can be missing some
   // or all of them. Recover only the missing turns without blocking results.
   const missingGradesId =
-    game?.winner && game.mode === "VS_COMPUTER" &&
+    game?.winner && !game.offline && game.mode === "VS_COMPUTER" &&
     game.move_history.some((turn) => turn.player === "BLACK" && !turn.analysis_result)
       ? game.game_id : null;
   const [gradeStatus, setGradeStatus] = useState<"loading" | "partial" | "failed">("loading");
@@ -636,7 +525,7 @@ export default function Home() {
   const [onlinePlayerColor, setOnlinePlayerColor] = useState<PlayerColor | null>(null);
   const [isWaitingForOnlineOpponent, setIsWaitingForOnlineOpponent] = useState(false);
   const [challenged, setChallenged] = useState<User | null>(null);
-  const social = useSocial(API_BASE_URL, apiRequest, !game && !isWaitingForOnlineOpponent, ledger);
+  const social = useSocial(API_BASE_URL, apiRequest, !disconnected && !game && !isWaitingForOnlineOpponent, ledger);
   const onlineRequest = social.online;
   const [resume, setResume] = useState<SavedMatch | null>(null);
   useEffect(() => {
@@ -645,10 +534,12 @@ export default function Home() {
       // Start the match with both rows of checkers and the controls in view.
       window.scrollTo(0, 0);
       setResume(null);
+      setOfflineResume(null);
       return;
     }
     const refresh = (event?: StorageEvent) => {
       if (!event?.key || event.key === savedMatch.key) setResume(savedMatch.load());
+      if (!event?.key || event.key === offlineSave.key) setOfflineResume(offlineSave.load());
     };
     refresh();
     window.addEventListener("storage", refresh);
@@ -665,7 +556,7 @@ export default function Home() {
   // Record each match exactly once when the backend reports a winner.
   useEffect(() => {
     if (!game?.winner || !game.game_id) return;
-    savedMatch.forget(game.game_id);
+    if (!game.offline) savedMatch.forget(game.game_id);
     if (openedResult.current === game.game_id) return;
     setGameStats((prev) => {
       const next = recordOutcome({
@@ -1093,6 +984,19 @@ export default function Home() {
     }
   };
 
+  const handleResumeOffline = () => {
+    const saved = offlineSave.load();
+    setOfflineResume(saved);
+    if (!saved) {
+      setError("This offline match is no longer available.");
+      return;
+    }
+    setSaveFailed(false);
+    setError(null);
+    resetOnlineSession();
+    setGame(saved);
+  };
+
   const handleSwapDiceOrder = () => {
     if (!currentDice || currentDice.die_1 === currentDice.die_2) {
       return;
@@ -1118,6 +1022,10 @@ export default function Home() {
     if (!rollKey || !game || !currentDice) return;
     let cancelled = false;
     const player = game.current_turn;
+    if (game.offline) {
+      setLegal({ key: rollKey, moves: generateTurns(game.board_state, player, currentDice) });
+      return;
+    }
     void apiRequest<LegalMovesResponse>(`/games/${game.game_id}/legal-moves?compact=true`)
       .then((result) => {
         if (cancelled) return;
@@ -1146,7 +1054,9 @@ export default function Home() {
     };
   }, [rollKey, retry]);
 
-  const handleCreateGame = async (mode: GameMode, requestedDifficulty?: ComputerDifficulty) => {
+  const handleCreateGame = async (mode: OfflineMode, offline: boolean) => {
+    if (isBusy) return;
+    if (offline && offlineSave.load() && !window.confirm("Replace your saved offline match with a new game?")) return;
     setIsBusy(true);
     setError(null);
     setLegalMoveHints([]);
@@ -1158,8 +1068,12 @@ export default function Home() {
     resetOnlineSession();
 
     try {
+      if (offline) {
+        setGame(persist(startOffline(mode, matchLength, computerDifficulty)));
+        return;
+      }
       const payload: {
-        mode: GameMode;
+        mode: OfflineMode;
         computer_difficulty?: ComputerDifficulty;
         match_length: number;
       } = {
@@ -1167,7 +1081,7 @@ export default function Home() {
         match_length: matchLength,
       };
       if (mode === "VS_COMPUTER") {
-        payload.computer_difficulty = requestedDifficulty ?? computerDifficulty;
+        payload.computer_difficulty = computerDifficulty;
       }
 
       const start = await social.prepareDice();
@@ -1180,18 +1094,10 @@ export default function Home() {
       setGame(created);
     } catch (caught) {
       const message = caught instanceof Error ? caught.message : "Could not create game.";
-      setError(message);
+      setError(offline ? message : message + " You can start a new game with Play offline.");
     } finally {
       setIsBusy(false);
     }
-  };
-
-  const handleNewLocalGame = async () => {
-    await handleCreateGame("LOCAL");
-  };
-
-  const handleNewVsComputerGame = async () => {
-    await handleCreateGame("VS_COMPUTER", computerDifficulty);
   };
 
   const handleCreateOnlineLobby = async (friend?: User) => {
@@ -1316,6 +1222,10 @@ export default function Home() {
     rollPending.current = true;
     setRolling(true);
     try {
+      if (game.offline) {
+        setGame(persist(advanceOffline(game, { type: "roll" })));
+        return;
+      }
       const rollPath =
         game.mode === "ONLINE_MULTIPLAYER"
           ? `/games/${game.game_id}/roll?player_id=${encodeURIComponent(onlinePlayerId ?? "")}`
@@ -1352,18 +1262,21 @@ export default function Home() {
     const responding = accept !== undefined;
     setIsBusy(true);
     try {
-      const updated = await playRequest<GameStateResponse>(
-        `/games/${game.game_id}/resign/${responding ? "respond" : "offer"}${participant}`,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            player: responding ? opponent(game.current_turn) : game.current_turn,
-            multiplier, accept,
-            game_number: game.opening_turns?.length ?? 1,
-            turn_index: game.turn_history.length,
-          }),
-        },
-      );
+      const updated = game.offline
+        ? persist(advanceOffline(game, accept === undefined
+          ? { type: "resign", multiplier } : { type: "answerResignation", accept }))
+        : await playRequest<GameStateResponse>(
+            `/games/${game.game_id}/resign/${responding ? "respond" : "offer"}${participant}`,
+            {
+              method: "POST",
+              body: JSON.stringify({
+                player: responding ? opponent(game.current_turn) : game.current_turn,
+                multiplier, accept,
+                game_number: game.opening_turns?.length ?? 1,
+                turn_index: game.turn_history.length,
+              }),
+            },
+          );
       setGameMenu(null);
       setGame(updated);
     } finally {
@@ -1378,10 +1291,12 @@ export default function Home() {
     setError(null);
     try {
       const path = `/games/${game.game_id}/cube/offer${participant}`;
-      const updated = await playRequest<GameStateResponse>(path, {
-        method: "POST",
-        body: JSON.stringify({ player: game.current_turn }),
-      });
+      const updated = game.offline
+        ? persist(advanceOffline(game, { type: "double" }))
+        : await playRequest<GameStateResponse>(path, {
+            method: "POST",
+            body: JSON.stringify({ player: game.current_turn }),
+          });
       setConfirmingDouble(false);
       setGame(updated);
     } catch (caught) {
@@ -1396,13 +1311,15 @@ export default function Home() {
     setIsBusy(true);
     setError(null);
     try {
-      const updated = await playRequest<GameStateResponse>(
-        `/games/${game.game_id}/cube/respond${participant}`,
-        {
-          method: "POST",
-          body: JSON.stringify({ player: opponent(game.cube_offered_by), action }),
-        },
-      );
+      const updated = game.offline
+        ? persist(advanceOffline(game, { type: "answerDouble", accept: action === "accept" }))
+        : await playRequest<GameStateResponse>(
+            `/games/${game.game_id}/cube/respond${participant}`,
+            {
+              method: "POST",
+              body: JSON.stringify({ player: opponent(game.cube_offered_by), action }),
+            },
+          );
       setGame(updated);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Could not respond to cube.");
@@ -1648,10 +1565,12 @@ export default function Home() {
         game.mode === "ONLINE_MULTIPLAYER"
           ? `/games/${game.game_id}/move?player_id=${encodeURIComponent(onlinePlayerId ?? "")}`
           : `/games/${game.game_id}/move`;
-      const updated = await playRequest<GameStateResponse>(movePath, {
-        method: "POST",
-        body: JSON.stringify(payload),
-      });
+      const updated = game.offline
+        ? persist(advanceOffline(game, { type: "move", moves: payload.moves }))
+        : await playRequest<GameStateResponse>(movePath, {
+            method: "POST",
+            body: JSON.stringify(payload),
+          });
 
       setGame(updated);
       setAnalysis(null);
@@ -1818,10 +1737,12 @@ export default function Home() {
     setAnalysisError(null);
 
     try {
-      const result = await apiRequest<MoveAnalysisResponse>(`/games/${game.game_id}/analysis`, {
-        method: "POST",
-        body: JSON.stringify({}),
-      });
+      const result = game.offline
+        ? analyzeOffline({ board_before: game.board_state, player: game.current_turn, dice_roll: game.current_dice_roll }).analysis
+        : await apiRequest<MoveAnalysisResponse>(`/games/${game.game_id}/analysis`, {
+            method: "POST",
+            body: JSON.stringify({}),
+          });
       setAnalysis(result);
       setArrowsVisible(true);
     } catch (caught) {
@@ -1993,6 +1914,17 @@ export default function Home() {
       // We've given up; await user retry.
       return;
     }
+    if (game.offline) {
+      const step = window.setTimeout(() => {
+        try {
+          setGame(persist(advanceOffline(game, { type: "computer" })));
+        } catch (caught) {
+          setComputerStepFailed(true);
+          setError(caught instanceof Error ? caught.message : "Couldn’t play the computer turn.");
+        }
+      }, game.current_dice_roll ? 650 : 410);
+      return () => window.clearTimeout(step);
+    }
 
     let cancelled = false;
     let consecutiveFailures = 0;
@@ -2039,7 +1971,7 @@ export default function Home() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [game?.game_id, isComputerTurnActive, awaitingReviewAck, computerStepFailed]);
+  }, [game?.game_id, game?.offline?.revision, isComputerTurnActive, awaitingReviewAck, computerStepFailed]);
 
   useEffect(() => {
     resetMoveBuilder();
@@ -2181,7 +2113,12 @@ export default function Home() {
   };
   const leave = () => {
     if (isBusy || (game && !game.winner && !window.confirm("Leave this match and return to setup?"))) return;
-    if (game) savedMatch.forget(game.game_id);
+    if (game && !game.offline) savedMatch.forget(game.game_id);
+    returnToSetup();
+  };
+  const saveAndLeave = () => {
+    if (game?.offline && pendingMoves.length &&
+      !window.confirm("Leave with this roll? Unfinished moves will be undone.")) return;
     returnToSetup();
   };
   const seat = onlinePlayerColor && game?.players?.[onlinePlayerColor];
@@ -2251,12 +2188,12 @@ export default function Home() {
       recordCubeReview(game.game_id, cubeReview.decisions, reviewPlayer, id);
   }, [completedId, watching, reviewPlayer, cubeReview.report, cubeReview.failed, social.user?.id]);
   const lastResignation = game?.resignations?.at(-1);
-  const cubeReviewButton = game?.winner && game.match_length > 1 ? (
+  const cubeReviewButton = game?.winner && !game.offline && game.match_length > 1 ? (
     <CubeReviewButton review={cubeReview} player={reviewPlayer} open={reviewCube} />
   ) : null;
   const renderLuck = (index: number, label?: ReactNode) => {
     const turn = game?.move_history[index];
-    if (!game || !turn) return null;
+    if (!game || !turn || game.offline) return null;
     return (
       <LuckAnalysis
         key={index}
@@ -2274,7 +2211,7 @@ export default function Home() {
   };
 
   const learningDialog = learning && (
-    <LearningCenter key={social.user?.id ?? "guest"} apiBase={API_BASE_URL} start={learning}
+    <LearningCenter key={social.user?.id ?? "guest"} apiBase={game?.offline || disconnected ? null : API_BASE_URL} start={learning}
       userId={social.user?.id} onClose={() => {
         if (blindReview) setAnswerShown(true);
         setLearning(null);
@@ -2294,7 +2231,9 @@ export default function Home() {
     !wasAutoPlayedRef.current && interactionBoard?.borne_off_counts.WHITE !== 15 ? JSON.stringify({
         board_state: game.board_state, player: game.current_turn, dice_roll: currentDice, moves: pendingMoves,
       }) : "";
-  const risk = useRiskPreview({ body: riskBody, request: apiRequest, complete: isDraftComplete });
+  const risk = useRiskPreview({ body: riskBody, request: apiRequest, complete: isDraftComplete,
+    offlineBoard: game?.offline ? interactionBoard : null });
+  const canSave = isRated || (!!game?.offline && !saveFailed);
   return (
     <main className={game ? "page playing" : "page"}>
       {!game && learningDialog}
@@ -2319,8 +2258,8 @@ export default function Home() {
             How to play
           </button>
           {game && (
-            <button className="quiet" disabled={isBusy} onClick={isRated && !game.winner ? returnToSetup : leave}>
-              {isRated && !game.winner ? "Save & leave" : "New game"}
+            <button className="quiet" disabled={isBusy} onClick={canSave && !game.winner ? saveAndLeave : leave}>
+              {canSave && !game.winner ? "Save & leave" : "New game"}
             </button>
           )}
         </div>
@@ -2371,11 +2310,17 @@ export default function Home() {
           When the computer offers to resign, accept to collect the points or decline to play on.
         </p>
         <p>
-          <b>Review the cube.</b> After a match, choose Cube decisions to see missed doubles,
+          <b>Play offline.</b> Open Tolleh while connected and wait for “Available offline.”
+          Choose Computer or Local and turn on Play offline before starting. Finish your turn
+          to save your moves. You can resume on this device with the same dice.
+        </p>
+        <p>
+          <b>Review the cube.</b> After a server match, choose Cube decisions to see missed doubles,
           takes and passes on the board before the roll. Use the list to see every opportunity.
         </p>
         <p>
-          <b>Check the dice.</b> Open the Dice report to compare rolls. Select a completed turn
+          <b>Check the dice.</b> Open the Dice report to compare rolls. Offline games roll on
+          your device. In server matches, select a completed turn
           to see its odds. After the match, your device checks the rolls against the starting
           commitment. Choose Luck while reviewing a position for the same odds.
         </p>
@@ -2393,6 +2338,9 @@ export default function Home() {
           onAcceptInvite={handleJoinOnlineLobby}
           error={error}
           onResume={resume ? handleResume : undefined}
+          disconnected={disconnected}
+          offlineReady={offlineReady}
+          onResumeOffline={offlineResume ? handleResumeOffline : undefined}
           clearError={() => setError(null)}
           waitingCode={isWaitingForOnlineOpponent ? onlineLobbyCode : null}
           onCancel={cancelWaiting}
@@ -2406,8 +2354,8 @@ export default function Home() {
           }}
           joinCodeInput={joinCodeInput}
           setJoinCodeInput={setJoinCodeInput}
-          onPlayComputer={handleNewVsComputerGame}
-          onPlayLocal={handleNewLocalGame}
+          onPlayComputer={(offline) => handleCreateGame("VS_COMPUTER", offline)}
+          onPlayLocal={(offline) => handleCreateGame("LOCAL", offline)}
           onCreateOnline={handleCreateOnlineLobby}
           onJoinOnline={handleJoinOnlineLobby}
           stats={gameStats}
@@ -2415,6 +2363,9 @@ export default function Home() {
         />
       ) : (
         <div className="match">
+          {game.offline && saveFailed && (
+            <p role="alert">Saving stopped. Check storage or other open tabs. New moves will be lost if you leave.</p>
+          )}
           <div className="scoreline">
             {(["WHITE", "BLACK"] as const).map((color) => (
               <div key={color} className={activePlayer === color ? "on-turn" : ""}>
@@ -2445,6 +2396,7 @@ export default function Home() {
               )}
             </span>
             <span className="mode-name">
+              {game.offline && "Offline · "}
               {game.mode === "VS_COMPUTER"
                 ? game.computer_difficulty?.toLowerCase()
                 : isRated ? "Rated online" : isOnlineGame
@@ -2474,8 +2426,8 @@ export default function Home() {
                   busy={isBusy}
                   name={playerName}
                   onScreen={setGameMenu}
-                  onLeave={isRated ? returnToSetup : leave}
-                  saved={isRated}
+                  onLeave={canSave ? saveAndLeave : leave}
+                  saved={canSave}
                   onSettings={() => { setGameMenu(null); setSettingsOpen(true); }}
                   onDecision={handleResignation}
                 />
@@ -2689,12 +2641,12 @@ export default function Home() {
                         perfBlack={perf.black}
                         cubeReview={cubeReviewButton}
                         difficulty={game.mode === "VS_COMPUTER" ? game.computer_difficulty ?? "BEGINNER" : null}
-                        ratingNote={missingGradesId && (
+                        ratingNote={game.offline ? "Offline estimates use the basic evaluator." : missingGradesId && (
                           gradeStatus === "loading" ? "Analyzing earlier computer turns…" :
                           gradeStatus === "partial" ? "Older turns without a saved match score are excluded." :
                           <>Some computer turns are missing. <button onClick={() => setGradeRetry((n) => n + 1)}>Retry</button></>
                         )}
-                        luck={game.move_history.length > 0 ? (
+                        luck={game.offline ? null : game.move_history.length > 0 ? (
                           <MatchLuck
                             openings={game.opening_turns}
                             analysis={luck}

@@ -8,6 +8,10 @@ import type { ObservedRoll } from "../lib/verifyDice";
 import styles from "./DiceReport.module.css";
 
 const verification = {
+  offline: [
+    "Rolled on this device",
+    "This offline match uses local dice. Server verification and luck analysis are unavailable.",
+  ],
   pending: [
     "Verification at match end",
     "The server locked in its random number before your device added its own. Your device checks every roll when the match ends.",
@@ -196,7 +200,7 @@ export default function DiceReport({
 
         <section>
           <h3>Roll history</h3>
-          {rollTurns.some(Boolean) && (
+          {rollTurns.some(Boolean) && status !== "offline" && (
             <p>
               {onReview
                 ? "Select a completed turn to see the position, then choose Luck for the odds."
@@ -224,7 +228,7 @@ export default function DiceReport({
               );
               return (
                 <li key={i}>
-                  {!turn ? (
+                  {!turn || (status === "offline" && !onReview) ? (
                     <div>{row}</div>
                   ) : onReview ? (
                     <button

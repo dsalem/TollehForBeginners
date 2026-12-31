@@ -219,6 +219,7 @@ export default function GameOverBanner({
             failed: "Verification failed",
             checking: "Checking rolls…",
             unavailable: "Verification unavailable",
+            offline: "Rolled on this device",
             pending: "Check rolls",
           }[diceStatus]} ›</strong>
         </button>

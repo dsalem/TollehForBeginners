@@ -6,6 +6,16 @@ The pip counters by the trays show each side’s remaining distance, including 2
 
 Open **Table settings** with the sliders at the top. Choose a board and checker colors, turn on dice and checker sounds, or hide the computer game’s hit odds. Sounds start off and hit odds start on. This browser remembers your settings.
 
+## Play offline
+
+Open Tolleh while connected and wait for **✓ Available offline** on the new game screen. If you add the app to your home screen, open it from that icon once while connected and check for the same message.
+
+Choose **Computer** or **Local** (two people sharing a device). Turn on **Play offline** before starting, even if you still have Wi-Fi. It switches on automatically when your browser reports no connection. Server matches still need a connection, and an offline match stays on your device when you reconnect.
+
+**Save & leave** keeps the current roll, completed moves, score and any pending offers. Finish your turn before leaving to keep checker moves. Choose **Resume offline match** in the same browser or home-screen app. There's one offline save, separate from the server match. Replacing it or clearing site data removes it.
+
+All four offline opponents use the basic evaluator. Expect different recommendations and a weaker Expert than with GNU Backgammon. Hints, hit odds, checker review, the dice log, tutorials and practice work offline. Server dice verification, luck analysis, cube review, accounts, Elo and play on separate devices require a connection.
+
 ## Learn and practice
 
 Choose **Learn & practice** on the new game screen. Practice never changes a match, score or rating.
@@ -216,6 +226,8 @@ The frontend runs on Vercel. The Python game server runs independently on Railwa
 If a Railway trial ends and the service stops, select **Free** on [Railway’s Plans page](https://railway.com/workspace/plans), then redeploy the latest successful deployment of the existing service. Keep the volume and domain attached. Verify `/health`, start a game, finish a turn, and reload to test **Resume match**.
 
 ## Runtime notes
+
+- Offline startup requires a production frontend served over HTTPS or localhost. To check locally, run `npm run build` and `npm start` in `frontend`. Visit the site, wait for **Available offline**, disconnect, close the tab and reopen the site. Try both offline modes, roll, close the tab again and confirm the saved dice on resume. The service worker caches the app and board assets for one build and leaves API requests alone. Close all app windows to activate an update. Development mode skips worker registration.
 
 - Set `NEXT_PUBLIC_API_BASE_URL` before starting or building the frontend to use a different API. For a phone or second computer, use a server address reachable from that device.
 - **Play by turns** invitations and rated matches persist in `matches.db` when a storage directory is configured. Otherwise they use the account database. Back up both databases when stored separately. Computer, local and guest matches require a configured match directory to survive a restart. Pending live invitations expire on restart.

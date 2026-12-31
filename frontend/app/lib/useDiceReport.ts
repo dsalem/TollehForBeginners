@@ -5,13 +5,14 @@ import { verifyDice, type DiceProof, type ObservedRoll } from "./verifyDice";
 import type { diceRecord } from "./diceRecord";
 
 type Game = DiceHistoryGame & {
+  offline?: object;
   game_id: string;
   dice_proof?: DiceProof | null;
   winner: PlayerColor | null;
   turn_history: DiceTurn[];
 };
 
-export type DiceStatus = "pending" | "verified" | "unavailable" | "failed" | "checking";
+export type DiceStatus = "pending" | "verified" | "unavailable" | "failed" | "checking" | "offline";
 
 function matches(a: DiceTurn | undefined, b: DiceTurn) {
   return (
@@ -42,6 +43,10 @@ export function useDiceReport(game: Game | null, record: ReturnType<typeof diceR
 
   useEffect(() => {
     if (!game) return;
+    if (game.offline) {
+      setCheck({ game, status: "offline" });
+      return;
+    }
     const proof = game.dice_proof ?? null;
     const consistent =
       allMapped &&

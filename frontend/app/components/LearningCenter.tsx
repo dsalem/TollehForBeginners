@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { BoardState, DiceRoll, SingleCheckerMovePayload as Move, TurnMoveResponse } from "../lib/boardAdapter";
 import { planTurn } from "../lib/turnPlayback";
+import { analyzeOffline } from "../lib/offlineMatch";
 import { cubeAction, type CubeDecision, type CubeAction } from "../lib/cubeReview";
 import {
   checkerTrend, localDay, readProgress, recordLesson, skills, streak, summarize,
@@ -11,7 +12,7 @@ import {
 import { clues, cubeLessons, dailyPuzzle, drill, label, lessons, nextMoves, type Sequences } from "../lib/practice";
 import css from "./LearningCenter.module.css";
 
-type Props = { apiBase: string; start: LearningStart; userId?: string; onClose: () => void };
+type Props = { apiBase: string | null; start: LearningStart; userId?: string; onClose: () => void };
 type View = LearningStart | { skill: Skill; index: number } | { cube: CubeDecision; length: number };
 const topics = Object.keys(skills) as Skill[];
 const color = (player: string) => player === "WHITE" ? "White" : "Black";
@@ -181,7 +182,8 @@ type Result = {
   analysis: { best_move: { move: TurnMoveResponse } | null; ranking_method: string };
   feedback: Grading | null;
 };
-async function analyze(api: string, pos: Position, signal: AbortSignal, moves?: Move[]): Promise<Result> {
+async function analyze(api: string | null, pos: Position, signal: AbortSignal, moves?: Move[]): Promise<Result> {
+  if (!api) return analyzeOffline(pos, moves);
   const response = await fetch(api + "/practice/position", {
     method: "POST", headers: { "Content-Type": "application/json" }, signal,
     body: JSON.stringify({
@@ -195,7 +197,7 @@ async function analyze(api: string, pos: Position, signal: AbortSignal, moves?: 
 
 function Exercise({ position, lesson, skill, next, nextText, finish, apiBase }: {
   position: Position; lesson: (typeof lessons)[number] | null; skill?: CheckerSkill;
-  next: () => void; nextText: string; finish: () => void; apiBase: string;
+  next: () => void; nextText: string; finish: () => void; apiBase: string | null;
 }) {
   const [draft, setDraft] = useState<Move[]>([]);
   const [data, setData] = useState<Result | null>(null);
@@ -282,7 +284,7 @@ function Exercise({ position, lesson, skill, next, nextText, finish, apiBase }: 
           </>}
         </div>}
         {(show || passed) && <button className="primary" onClick={next}>{nextText}</button>}
-        {data?.analysis.ranking_method.includes("fallback") && <small>Basic evaluator estimate</small>}
+        {data && (!apiBase || data.analysis.ranking_method.includes("fallback")) && <small>Basic evaluator estimate</small>}
       </>}
       {!lesson && <small>Practice only · Scores and ratings stay unchanged</small>}
     </div>
