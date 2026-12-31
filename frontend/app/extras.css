@@ -79,7 +79,14 @@
   font-variant-numeric: tabular-nums;
 }
 .hit-preview[data-safe="true"] { background: #e4eddf; color: #1b5540; border-color: #b4cab3; }
-.rail-risk { display: none; left: 28%; top: 61%; max-width: 31%; }
+/* Start below Undo even when the hit estimate wraps on a small board. */
+.rail-risk {
+  display: none;
+  left: 28%;
+  top: calc(50% + max(27px, 3.6cqw));
+  transform: translateX(-50%);
+  max-width: 31%;
+}
 .board-shell-fullscreen .rail-risk { display: block; }
 .rail-risk .hit-preview { font-size: clamp(10px, 1.3vw, 17px); padding: 4px 8px; }
 .rail-risk small { display: none; }

@@ -19,7 +19,7 @@ import type {
 import { palette, alpha, stroke, dim, typography } from "../lib/theme";
 import { defaults, pieces, type Preferences, type PieceStyle } from "../lib/tableSettings";
 import RollButton from "./RollButton";
-import TurnActionButton from "./TurnActionButton";
+import { FinishTurnButton, UndoButton } from "./TurnActionButton";
 import type { Flight, Slot } from "../lib/turnPlayback";
 import { playFlight, tossDice, type Anchor } from "../lib/boardMotion";
 import {
@@ -1154,24 +1154,14 @@ export default function BackgammonPixiBoard({
       {(canRoll || rolling) && (
         <RollButton onBoard rolling={rolling} disabled={!canRoll} onRoll={() => onAction("roll")} />
       )}
-      {/* Undo keeps its own slot even on the last move. */}
       {(canUndo || canSubmit) && (
         <div className="board-turn-actions" role="group" aria-label="Board turn actions">
+          {canUndo && <UndoButton onClick={() => onAction("undo")} />}
           {canSubmit && (
-            <TurnActionButton onClick={() => onAction(submitLabel === "PASS" ? "pass" : "done")}>
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="m4 12 5 5L20 6" />
-              </svg>
-              {submitLabel === "PASS" ? "Pass" : "Done"}
-            </TurnActionButton>
-          )}
-          {canUndo && (
-            <TurnActionButton className="board-undo" onClick={() => onAction("undo")}>
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M9 4 3 10l6 6M3 10h10c5 0 8 3 8 9" />
-              </svg>
-              Undo
-            </TurnActionButton>
+            <FinishTurnButton
+              pass={submitLabel === "PASS"}
+              onClick={() => onAction(submitLabel === "PASS" ? "pass" : "done")}
+            />
           )}
         </div>
       )}

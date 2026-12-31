@@ -12,6 +12,32 @@ function insideButton(event: PointerEvent<HTMLButtonElement>) {
   return event.currentTarget.contains(hit);
 }
 
+type TurnButtonProps = Pick<Props, "disabled" | "onClick">;
+
+export function UndoButton(props: TurnButtonProps) {
+  return (
+    <TurnActionButton className="turn-undo" {...props}>
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M9 4 3 10l6 6M3 10h11a7 7 0 0 1 7 7v2" />
+      </svg>
+      Undo
+    </TurnActionButton>
+  );
+}
+
+export function FinishTurnButton({ pass, busy, ...props }: TurnButtonProps & { pass: boolean; busy?: boolean }) {
+  return (
+    <TurnActionButton className="primary turn-finish" {...props}>
+      {!busy && (
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="m4 12 5 5L20 6" />
+        </svg>
+      )}
+      {busy ? "Checking move…" : pass ? "Pass turn" : "Finish turn"}
+    </TurnActionButton>
+  );
+}
+
 /** Touch browsers can redirect a tap in the gap to a nearby button and
  * adjust the click coordinates. Check the original pointer events instead. */
 export default function TurnActionButton({ onClick, ...props }: Props) {

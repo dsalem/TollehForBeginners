@@ -1,6 +1,6 @@
 # Tolleh — Backgammon for Beginners
 
-Play against the computer, share a board locally, or create an online lobby and give a friend the six-character code. Choose **How to play** for the rules. Tap a highlighted checker to use the active die, drag it to a highlighted destination, or choose a move from the list. Tap the dice to swap their order before moving. **Undo** takes back one checker move at a time. After your last move, **Done** appears to the left of **Undo**. Choose **Done** on the board or **Finish turn** in the panel to commit your turn.
+Play against the computer, share a board locally, or create an online lobby and give a friend the six-character code. Choose **How to play** for the rules. Tap a highlighted checker to use the active die, drag it to a highlighted destination, or choose a move from the list. Tap the dice to swap their order before moving. **Undo** on the left takes back one checker move at a time. After your last move, choose **Finish turn** on the right to commit your turn. Both controls are also in the turn panel.
 
 The pip counters by the trays show each side’s remaining distance, including 25 pips per checker on the bar. They follow the position as you move, undo or review a turn, including in full screen.
 

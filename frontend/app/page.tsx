@@ -19,7 +19,7 @@ const LearningCenter = dynamic(() => import("./components/LearningCenter"), { ss
 import MistakeCard from "./components/MistakeCard";
 import GameOverBanner from "./components/GameOverBanner";
 import GameMenu from "./components/GameMenu";
-import TurnActionButton from "./components/TurnActionButton";
+import { FinishTurnButton, UndoButton } from "./components/TurnActionButton";
 import DoublingCube, { CubeRail } from "./components/DoublingCube";
 import { CubeReviewButton, CubeReviewPanel, useCubeReview } from "./components/CubeReview";
 import { cubeLabel } from "./lib/cubeReview";
@@ -1613,7 +1613,7 @@ export default function Home() {
   // True only when this turn's pendingMoves were filled by auto-play (the
   // single-forced-turn branch below). The auto-submit effect uses this to
   // make sure it only fires for genuinely-forced moves, never on a draft
-  // the user assembled themselves — they manually tap DONE for those.
+  // the user assembled themselves — they tap Finish turn for those.
   const wasAutoPlayedRef = useRef(false);
   // Reset the auto-played flag whenever a new turn / dice roll arrives.
   useEffect(() => {
@@ -1688,7 +1688,7 @@ export default function Home() {
 
   // Once auto-play has filled pendingMoves to match the unique legal turn,
   // submit it. Gated on `wasAutoPlayedRef` so a draft the user built
-  // themselves never auto-submits — they tap DONE manually.
+  // themselves never auto-submits — they tap Finish turn manually.
   useEffect(() => {
     if (flight || isBusy || isTurnLocked || awaitingReviewAck || error || gameMenu) return;
     if (pendingMoves.length === 0) return;
@@ -1999,7 +1999,7 @@ export default function Home() {
       setError(null);
       setLegalMoveHints([]);
       // Once the user touches the draft, this turn is no longer
-      // "auto-played" — they have to tap DONE themselves.
+      // "auto-played" — they have to tap Finish turn themselves.
       wasAutoPlayedRef.current = false;
       return;
     }
@@ -2777,19 +2777,17 @@ export default function Home() {
                       <p>Finding legal moves…</p>
                     ) : (
                       <>
-                        {pendingMoves.length > 0 && (
-                          <div className="draft">{pendingMoves.map(moveToLabel).join(" · ")}</div>
-                        )}
-                        {risk}
                         <div className="row draft-actions">
+                          {!isForcedPassTurn && (canUndo || pendingMoves.length > 0) && (
+                            <UndoButton disabled={!canUndo} onClick={handleUndoDraftMove} />
+                          )}
                           {isDraftComplete || isForcedPassTurn ? (
-                            <TurnActionButton
-                              className="primary"
+                            <FinishTurnButton
+                              pass={isForcedPassTurn}
+                              busy={isBusy}
                               disabled={!canSubmit}
                               onClick={handleSubmitMove}
-                            >
-                              {isBusy ? "Checking move…" : isForcedPassTurn ? "Pass turn" : "Finish turn"}
-                            </TurnActionButton>
+                            />
                           ) : game.mode === "VS_COMPUTER" && (
                             <button
                               disabled={!canHint}
@@ -2800,12 +2798,11 @@ export default function Home() {
                               {isBusy ? "Thinking…" : analysis ? "Hide hint" : "Get hint"}
                             </button>
                           )}
-                          {!isForcedPassTurn && (canUndo || pendingMoves.length > 0) && (
-                            <TurnActionButton className="panel-undo" disabled={!canUndo} onClick={handleUndoDraftMove}>
-                              Undo
-                            </TurnActionButton>
-                          )}
                         </div>
+                        {pendingMoves.length > 0 && (
+                          <div className="draft">{pendingMoves.map(moveToLabel).join(" · ")}</div>
+                        )}
+                        {risk}
                         {!isDraftComplete && !isForcedPassTurn && (
                           <>
                             <p>
