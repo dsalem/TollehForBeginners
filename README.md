@@ -22,7 +22,7 @@ Choose **Learn & practice** on the new game screen. Practice never changes a mat
 
 - **Interactive tutorial** walks you through moving, blocking a point, hitting, returning from the bar and bearing off. Tap a highlighted source and destination or choose a move from the list.
 - **Practice by skill** offers openings, checker safety, hitting, bearing off and doubling decisions. For checker puzzles, use **Clue** for a nudge, then **Check my play** to grade a complete turn. Equivalent moves in a different order count.
-- **Daily puzzle** changes at local midnight. Find a play the coach grades **Good** to solve it. Solving on consecutive days builds a streak.
+- **Daily puzzle** changes at local midnight. Find a **Good** play in a midgame position with at least 20 possible outcomes. Doubles give you four moves. Use **Clue** for a hint or **Show answer** after a missed attempt. Solving on consecutive days builds a streak.
 - **My progress** shows accuracy by skill and suggests what to practice. Compare recent checker accuracy with earlier matches, or open **Retry your mistakes** for positions from your own games.
 
 Progress stays in this browser, separately for each account and for guests. It covers the last 20 completed computer and online matches, with up to four checker mistakes and three cube mistakes per match. Checker accuracy counts good plays among graded decisions and skips forced plays when identified. Cube accuracy counts correct and close decisions. Clearing site data removes the saved exercises, lesson progress and streak.

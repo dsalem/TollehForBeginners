@@ -2,6 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { checkerTrend, localDay, readProgress, recordCubeReview, recordLearningMatch, recordLesson,
   streak, summarize, topic } from "../app/lib/learning.ts";
+import { dailyPositions } from "../app/lib/dailyPositions.ts";
+import { analyzeOffline } from "../app/lib/offlineMatch.ts";
+import { boardHash } from "../app/lib/offlineRules.ts";
 import { cubeLessons, dailyPuzzle, drill, lessons, nextMoves, pairMove } from "../app/lib/practice.ts";
 import { planTurn } from "../app/lib/turnPlayback.ts";
 
@@ -13,7 +16,10 @@ globalThis.window = { localStorage: {
 
 test("all practice boards have 15 checkers apiece and valid dice", () => {
   const positions = [...lessons, ...cubeLessons].map(l => l.board);
-  for (let i = 0; i < 60; i++) positions.push(dailyPuzzle(i).position);
+  for (const skill of ["openings", "safety", "hits", "bearoff"]) {
+    for (let i = 0; i < 15; i++) positions.push(drill(skill, i));
+  }
+  for (let i = 0; i < dailyPositions.length; i++) positions.push(dailyPuzzle(i).position);
   for (const { board_before: board, dice_roll: dice } of positions) {
     assert.equal(board.points.length, 24);
     for (const die of Object.values(dice)) assert.ok(die >= 1 && die <= 6);
@@ -22,6 +28,30 @@ test("all practice boards have 15 checkers apiece and valid dice", () => {
       assert.equal(total + board.bar_counts[player] + board.borne_off_counts[player], 15);
     }
   }
+});
+
+test("daily puzzles offer distinct midgames with one strong outcome and no first-choice shortcut", () => {
+  const boards = new Set();
+  let doubles = 0;
+  for (let day = 0; day < dailyPositions.length; day++) {
+    const { position, clue } = dailyPuzzle(day);
+    const { board_before: board, dice_roll: dice } = position;
+    assert.ok(clue);
+    assert.deepEqual(board.borne_off_counts, { WHITE: 0, BLACK: 0 });
+    boards.add(boardHash(board));
+    assert.notDeepEqual(dice, dailyPuzzle(day + 1).position.dice_roll);
+    if (dice.die_1 === dice.die_2) doubles++;
+
+    const { analysis, sequences } = analyzeOffline(position);
+    // Count different end boards, not permutations of the same moves.
+    const [best, runnerUp] = analysis.candidates;
+    assert.ok(analysis.candidates.length >= 20, `Too few decisions on day ${day}`);
+    assert.ok(best.equity - runnerUp.equity > .02, `Multiple Good outcomes on day ${day}`);
+    const first = sequences[0].map(pairMove);
+    assert.notEqual(analyzeOffline(position, first).feedback.classification, "GOOD", `First choices solve day ${day}`);
+  }
+  assert.equal(boards.size, dailyPositions.length);
+  assert.ok(doubles > 0);
 });
 
 test("guided steps actually make a point, hit, re-enter and bear off", () => {

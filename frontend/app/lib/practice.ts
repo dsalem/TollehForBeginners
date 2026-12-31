@@ -1,4 +1,5 @@
 import type { BoardState, SingleCheckerMovePayload as Move } from "./boardAdapter";
+import { dailyClues, dailyPositions } from "./dailyPositions.ts";
 import type { CheckerSkill, Position } from "./learning";
 
 type Layout = Record<number, number>;
@@ -80,10 +81,13 @@ export function drill(skill: CheckerSkill, index: number) {
   return drills[skill][index % drills[skill].length];
 }
 
+// Keep the position stable across renders so grading a play doesn't restart analysis.
+const dailies = dailyPositions.map(([white, black, dice, clue]) => ({
+  position: position(white, black, dice), clue: dailyClues[clue],
+}));
+
 export function dailyPuzzle(day: number) {
-  const cycle: CheckerSkill[] = ["hits", "openings", "bearoff", "safety"];
-  const skill = cycle[day % cycle.length];
-  return { skill, position: drill(skill, Math.floor(day / cycle.length) * 7) };
+  return dailies[day % dailies.length];
 }
 
 export const clues: Record<CheckerSkill, string> = {

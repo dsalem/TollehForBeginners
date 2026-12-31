@@ -7,7 +7,7 @@ import { analyzeOffline } from "../lib/offlineMatch";
 import { cubeAction, type CubeDecision, type CubeAction } from "../lib/cubeReview";
 import {
   checkerTrend, localDay, readProgress, recordLesson, skills, streak, summarize,
-  type LearningStart, type Position, type Skill, type CheckerSkill,
+  type LearningStart, type Position, type Skill,
 } from "../lib/learning";
 import { clues, cubeLessons, dailyPuzzle, drill, label, lessons, nextMoves, type Sequences } from "../lib/practice";
 import css from "./LearningCenter.module.css";
@@ -80,7 +80,7 @@ export default function LearningCenter({ start, userId, onClose, apiBase }: Prop
           <button onClick={() => setView("daily")} className={css.daily}>
             <small>{new Date().toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" })}</small>
             <strong>Daily puzzle</strong>
-            {completed ? "Solved today · Play again" : skills[daily.skill] + " →"}
+            {completed ? "Solved today · Play again" : "Find the strongest play →"}
             {count > 0 && <small>{count} day streak</small>}
           </button>
           <button onClick={() => setView("tutorial")}>Interactive tutorial
@@ -136,8 +136,9 @@ export default function LearningCenter({ start, userId, onClose, apiBase }: Prop
       )}
       {(category?.skill === "cube" || personalCube) && <CubeExercise
         key={category?.index} index={category?.index ?? 0} personal={personalCube ? view : null} next={next} />}
-      {position && <Exercise key={lesson ? step : category?.index ?? title} position={position}
-        lesson={lesson} skill={view === "daily" ? daily.skill : category?.skill as CheckerSkill | undefined}
+      {position && <Exercise key={view === "daily" ? day : lesson ? step : category?.index ?? title} position={position}
+        lesson={lesson} daily={view === "daily"}
+        hint={view === "daily" ? daily.clue : category && category.skill !== "cube" ? clues[category.skill] : undefined}
         apiBase={apiBase} next={next} finish={() => lesson ? mark(step + 1) : view === "daily" && mark("daily")}
         nextText={category ? "Next position" : lesson && step < lessons.length - 1 ? "Next lesson" : "Continue"} />}
     </dialog>
@@ -195,8 +196,8 @@ async function analyze(api: string | null, pos: Position, signal: AbortSignal, m
   return response.json();
 }
 
-function Exercise({ position, lesson, skill, next, nextText, finish, apiBase }: {
-  position: Position; lesson: (typeof lessons)[number] | null; skill?: CheckerSkill;
+function Exercise({ position, lesson, daily, hint, next, nextText, finish, apiBase }: {
+  position: Position; lesson: (typeof lessons)[number] | null; daily: boolean; hint?: string;
   next: () => void; nextText: string; finish: () => void; apiBase: string | null;
 }) {
   const [draft, setDraft] = useState<Move[]>([]);
@@ -272,15 +273,15 @@ function Exercise({ position, lesson, skill, next, nextText, finish, apiBase }: 
           <p>{lesson?.why ?? (passed || show ? feedback?.explanation?.best_reasons[0] : feedback?.explanation?.your_drawbacks[0]) ??
             (passed ? "You found a strong play for this roll." : show ? "Try it again from the original position." : "Try a different combination of moves.")}</p>
         </div> : null}
-        {clue && !show && !passed && <p className={css.note}>{skill ? clues[skill] :
+        {clue && !show && !passed && <p className={css.note}>{hint ?? (
           best[0].from_bar ? "Start by returning from the bar." : best[0].to_borne_off ? "Try taking a checker off." :
-          `Consider moving a checker from point ${best[0].from_point}.`}</p>}
+          `Consider moving a checker from point ${best[0].from_point}.`)}</p>}
         {!passed && !checking && <div className={css.controls}>
           {show || feedback ? <button onClick={reset}>Try again</button> :
             draft.length > 0 && <button onClick={() => { setSource(undefined); setDraft(draft.slice(0, -1)); }}>Undo</button>}
           {!lesson && !show && <>
             <button onClick={() => setClue(!clue)}>{clue ? "Hide clue" : "Clue"}</button>
-            <button onClick={() => { setShow(true); setSource(undefined); }}>Show answer</button>
+            {(!daily || feedback) && <button onClick={() => { setShow(true); setSource(undefined); }}>Show answer</button>}
           </>}
         </div>}
         {(show || passed) && <button className="primary" onClick={next}>{nextText}</button>}
