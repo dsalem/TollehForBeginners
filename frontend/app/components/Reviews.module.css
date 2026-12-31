@@ -1,0 +1,120 @@
+.historyButton {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  color: var(--green);
+  margin-block: -6px;
+}
+.historyButton span {
+  margin-left: auto;
+  font: bold 23px/1 Georgia, serif;
+}
+.dialog {
+  --pad: clamp(14px, 4vw, 23px);
+  width: min(540px, 95vw);
+  max-width: 95vw;
+  max-height: 94dvh;
+  padding: 0;
+  color: #183b31;
+  background: #faf6ec;
+  border: 1px solid #f4d59f;
+  border-radius: 18px;
+  overflow: hidden;
+  box-shadow: 0 20px 60px #02181480;
+  font: 15px/1.4 "Segoe UI", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+}
+.dialog[open] { display: flex; flex-direction: column; }
+.dialog::backdrop { background: #051e19d9; }
+.dialog header, .historyRow, .match > span, .candidate > div, .summary > div:first-child {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.dialog header {
+  padding: 14px var(--pad);
+  border-bottom: 1px solid var(--line);
+}
+.dialog header small, .candidate small:first-child {
+  color: #80551f;
+  font-size: 11px;
+  letter-spacing: .08em;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+.dialog h2 { line-height: 1.15; }
+.dialog h3 { font-size: 22px; }
+.dialog header button, .dialog .candidate button { width: auto; }
+.dialog .content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding: var(--pad);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.dialog p, .summary p { color: #514a40; font-size: 14px; }
+.dialog details p { margin-top: 6px; }
+.dialog .match {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  text-align: left;
+  padding: 12px 14px;
+  background: #fffdf7;
+}
+.match > span { flex-wrap: wrap; }
+.match strong, .progress { font-size: 14px; color: var(--green); }
+.historyRow > button:last-child {
+  background: transparent;
+  border-color: transparent;
+  padding: 0;
+  width: 36px;
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: 23px;
+}
+.summary {
+  display: grid;
+  gap: 8px;
+  text-align: left;
+  background: #e7efe4;
+  color: #164939;
+  padding: 10px 12px;
+  margin: 10px 0;
+  border-radius: 10px;
+  font-size: 14px;
+}
+.summary > div:first-child { flex-wrap: wrap; gap: 4px; }
+.summary small { font-size: 12px; line-height: 1.35; }
+.summary progress { width: 100%; height: 7px; accent-color: var(--green); }
+.turns { display: flex; flex-wrap: wrap; gap: 5px; }
+.summary button, .dialog .candidate button {
+  padding: 5px 8px;
+  min-height: 34px;
+  font-size: 13px;
+  border-color: #bdcbbc;
+  font-weight: 600;
+}
+.turns button[data-ready="true"] { color: var(--green); }
+.dialog .verdict { background: #e3eee2; border-radius: 10px; padding: 12px; }
+.candidate {
+  padding: 12px;
+  background: #fffdf7;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  display: grid;
+  gap: 3px;
+}
+.candidate b { font-size: 19px; }
+.candidate[data-played="true"] { border-color: #6d9881; background: #edf4e9; }
+.candidate strong { white-space: pre-wrap; }
+:global(.match-controls) .rolloutButton { color: #593910; background: #ffedcd; }
+@media (max-width: 880px) {
+  :global(.match-controls):has(.rolloutButton) :global(.review-keys) { display: none; }
+}
+@media (max-width: 420px) {
+  :global(.match-controls):has(.rolloutButton) > button { padding-inline: 5px; font-size: 12px; }
+}

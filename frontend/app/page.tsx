@@ -9,6 +9,9 @@ const BackgammonPixiBoard = dynamic(() => import("./components/BackgammonPixiBoa
   loading: () => <div className="loading-board">Setting up the board…</div>,
 });
 import StartGameOverlay from "./components/StartGameOverlay";
+import { GameHistory, useFinishedReview } from "./components/GameHistory";
+import type { HistoryRecord } from "./lib/gameHistory";
+import { RolloutButton, RolloutSummary } from "./components/Rollouts";
 import Rematch, { type ReadyRematch } from "./components/Rematch";
 import TableSettings from "./components/TableSettings";
 import { useRiskPreview, GameBreak, GameRecap } from "./components/Coach";
@@ -306,10 +309,8 @@ function extractLegalMoveHints(detail: unknown): string[] {
     .filter((hint): hint is string => Boolean(hint));
 }
 
-// Endpoints that block on the gnubg analysis engine (post-move analysis with
-// rollouts, computer turn ranking) can legitimately take 15–30s on Windows
-// because each rollout candidate spawns a Python subprocess. Give them a
-// generous ceiling. An idle Railway Free service can also need time to
+// Give native move ranking a generous ceiling. Post-match rollouts run
+// separately. An idle Railway Free service can also need time to
 // wake up on any request, including one made after a break mid-game.
 const ANALYSIS_BLOCKING_PATTERNS: RegExp[] = [
   /\/games\/[^/]+\/computer-review$/,
@@ -366,7 +367,7 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
       (path === `/games/${gameId}` || body?.detail === `Game '${gameId}' was not found.`)
     ) {
       savedMatch.forget(gameId);
-      throw new Error(MATCH_UNAVAILABLE);
+      throw Object.assign(new Error(MATCH_UNAVAILABLE), { status: 404 });
     }
     const error = new Error(extractErrorMessage(body?.detail ?? body)) as Error & {
       detail?: unknown;
@@ -424,6 +425,8 @@ export default function Home() {
     return () => window.clearTimeout(timer);
   }, [praise]);
   const [game, setGame] = useState<GameStateResponse | null>(null);
+  const [archived, setArchived] = useState<HistoryRecord | null>(null);
+  const [openRollout, setOpenRollout] = useState<number | null>(null);
   const openedResult = useRef<string | null>(null);
   const lastResult = game?.game_results?.at(-1);
   const resultKey = game?.game_id + "/" + lastResult?.game_number;
@@ -588,6 +591,7 @@ export default function Home() {
     game && entry ? `${game.game_id}/${entry.timestamp}/${game.move_history.length}` : "";
   const remote = Boolean(
     game &&
+    !archived &&
     entry &&
     turnId !== watched &&
     isOpponentTurn(game.mode, onlinePlayerColor, entry.player) &&
@@ -792,6 +796,7 @@ export default function Home() {
     if (!game.winner && canStepComputer(game) && !awaitingReviewAck) return;
     const turn = game.move_history[index];
     if (!turn) return;
+    setOpenRollout(null);
     cubeReview.select(null);
     setReplay(null);
     setReviewScope(scope);
@@ -2096,6 +2101,8 @@ export default function Home() {
   const canHint =
     canAct && legalReady && !isDraftComplete && !isForcedPassTurn && game?.mode === "VS_COMPUTER";
   const returnToSetup = () => {
+    setArchived(null);
+    setOpenRollout(null);
     setPraise(null);
     setLearning(null);
     setGameMenu(null);
@@ -2117,7 +2124,7 @@ export default function Home() {
     returnToSetup();
   };
   const saveAndLeave = () => {
-    if (game?.offline && pendingMoves.length &&
+    if (pendingMoves.length &&
       !window.confirm("Leave with this roll? Unfinished moves will be undone.")) return;
     returnToSetup();
   };
@@ -2146,6 +2153,7 @@ export default function Home() {
     }
   };
   const closeReview = () => {
+    setOpenRollout(null);
     cubeReview.select(null);
     if (reviewScope) {
       setReviewScope(null);
@@ -2179,6 +2187,18 @@ export default function Home() {
     return color === "WHITE" ? "White" : "Black";
   };
   const reviewPlayer = game?.mode === "VS_COMPUTER" ? "WHITE" : isOnlineGame ? onlinePlayerColor : null;
+  const { tracker, review, saveStatus } = useFinishedReview(
+    API_BASE_URL, apiRequest, social.user?.id, game, reviewPlayer, archived,
+  );
+  const openSavedGame = (record: HistoryRecord) => {
+    if (game || isBusy || !record.game.winner) return;
+    openedResult.current = record.game.game_id;
+    resetOnlineSession();
+    if (record.game.mode === "ONLINE_MULTIPLAYER") setOnlinePlayerColor(record.color);
+    setArchived(record);
+    setError(null);
+    setGame(record.game);
+  };
   useEffect(() => {
     if (!game?.winner || !reviewPlayer || watching || openedResult.current === game.game_id) return;
     const id = social.user?.id;
@@ -2233,7 +2253,9 @@ export default function Home() {
       }) : "";
   const risk = useRiskPreview({ body: riskBody, request: apiRequest, complete: isDraftComplete,
     offlineBoard: game?.offline ? interactionBoard : null });
-  const canSave = isRated || (!!game?.offline && !saveFailed);
+  const savedSeat = useMemo(() => game && !game.winner && !game.offline &&
+    savedMatch.load()?.gameId === game.game_id, [game?.game_id, game?.winner, game?.offline]);
+  const canSave = isRated || (game?.offline ? !saveFailed : !!savedSeat);
   return (
     <main className={game ? "page playing" : "page"}>
       {!game && learningDialog}
@@ -2315,6 +2337,12 @@ export default function Home() {
           to save your moves. You can resume on this device with the same dice.
         </p>
         <p>
+          <b>Review a finished match.</b> Go to Game history in the lobby to reopen the
+          latest 20 matches saved in this browser. After a server match, rollouts compare
+          up to five decisions while you play again. Choose a turn in Rollout analysis
+          or use All turns to request a deeper comparison. Check back within seven days.
+        </p>
+        <p>
           <b>Review the cube.</b> After a server match, choose Cube decisions to see missed doubles,
           takes and passes on the board before the roll. Use the list to see every opportunity.
         </p>
@@ -2330,6 +2358,8 @@ export default function Home() {
       </dialog>
       {!game ? (
         <StartGameOverlay
+          history={<GameHistory key={social.user?.id ?? "guest"} tracker={tracker}
+            disabled={isBusy || (!disconnected && social.loading)} openGame={openSavedGame} />}
           onLearn={() => setLearning("home")}
           onDaily={() => setLearning("daily")}
           social={social}
@@ -2400,7 +2430,7 @@ export default function Home() {
               {game.mode === "VS_COMPUTER"
                 ? game.computer_difficulty?.toLowerCase()
                 : isRated ? "Rated online" : isOnlineGame
-                  ? `Online · ${onlineLobbyCode}`
+                  ? onlineLobbyCode ? `Online · ${onlineLobbyCode}` : "Online"
                   : "Local"}
             </span>
             <button className="dice-summary" onClick={() => setReportOpen(true)}>
@@ -2580,6 +2610,9 @@ export default function Home() {
                           cubeLabels={cubeReview.decisions.map((d) => cubeLabel(d, playerName(d.player)))}
                         />
                         {game.winner && renderLuck(selectedHistoryIndex)}
+                        {review && <RolloutButton review={review} turn={reviewedEntry} index={selectedHistoryIndex}
+                          name={playerName(reviewedEntry.player)} autoOpen={openRollout === selectedHistoryIndex}
+                          replay={move => startReplay(move, reviewedEntry)} />}
                       </>
                     ) : null
                   }
@@ -2611,7 +2644,16 @@ export default function Home() {
                       <GameOverBanner
                         onProgress={() => setLearning("progress")}
                         onPractice={retryIndex !== null ? () => setLearning(game.move_history[retryIndex]) : undefined}
-                        recap={recap}
+                        recap={<>
+                          {saveStatus === "failed"
+                            ? <p role="alert">Couldn’t save this match. Check browser storage before leaving.</p>
+                            : <small>{saveStatus === "saving" ? "Saving match…" : "Saved in Game history on this device"}</small>}
+                          {review && <RolloutSummary review={review} game={game} select={index => {
+                            reviewTurn(index, "turns");
+                            setOpenRollout(index);
+                          }} />}
+                          {recap}
+                        </>}
                         rematch={isOnlineGame && onlinePlayerId ? (
                           <>
                             <Rematch key={game.game_id} social={social} gameId={game.game_id} playerId={onlinePlayerId}

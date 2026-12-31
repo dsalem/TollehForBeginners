@@ -8,6 +8,10 @@
   --green: #175c4e;
   --line: #d9cdb8;
   --muted: #675e51;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
 }
 body {
   margin: 0;
@@ -115,6 +119,7 @@ button[aria-pressed="true"]:hover,
 .page {
   width: min(1160px, 92%);
   margin: auto;
+  padding-top: var(--safe-top);
 }
 .mast,
 .brand,
@@ -127,6 +132,7 @@ button[aria-pressed="true"]:hover,
 }
 .mast {
   min-height: 86px;
+  padding-inline: var(--safe-left) var(--safe-right);
   justify-content: space-between;
   border-bottom: 1px solid #faebc633;
 }
@@ -161,7 +167,7 @@ button[aria-pressed="true"]:hover,
   border-color: #e8c792;
 }
 .welcome {
-  min-height: calc(100dvh - 86px);
+  min-height: calc(100dvh - var(--safe-top) - 86px);
   display: grid;
   grid-template-columns: 1.48fr 1fr;
   align-items: center;
@@ -179,6 +185,15 @@ button[aria-pressed="true"]:hover,
   color: #1b352f;
   border-radius: 18px;
   box-shadow: 0 18px 45px -14px #03191477;
+}
+/* Modal dialogs sit in the top layer, outside the page's safe-area padding. */
+dialog.paper {
+  inset: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
+  margin: auto;
+  max-width: calc(100vw - var(--safe-left) - var(--safe-right) - 16px);
+  max-height: calc(100dvh - var(--safe-top) - var(--safe-bottom) - 16px);
+  overflow: auto;
+  overscroll-behavior: contain;
 }
 .setup,
 .turn,
@@ -660,7 +675,6 @@ button.cube-reopen:enabled:hover {
 }
 .cube-dialog {
   width: min(390px, calc(100vw - 24px));
-  max-height: calc(100dvh - 16px);
   padding: 20px;
   border-top: 5px solid #c99a47;
   text-align: center;
@@ -1956,6 +1970,7 @@ button.cube-reopen:enabled:hover {
   }
   .playing {
     width: 100%;
+    padding-top: 0;
   }
   .match {
     margin: 0;

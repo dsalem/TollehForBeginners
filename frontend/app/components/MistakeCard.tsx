@@ -150,7 +150,7 @@ export default function MistakeCard({
     footerTags.push("Estimated with the basic evaluator");
   if (feedback.rollout_used) {
     const n = feedback.rollout_candidates_scored;
-    footerTags.push(typeof n === "number" && n > 0 ? `rollout · ${n} trials` : "rollout");
+    footerTags.push(typeof n === "number" && n > 0 ? `rollout · ${n} plays` : "rollout");
   }
   if (feedback.opening_book_applied) footerTags.push("opening book");
 

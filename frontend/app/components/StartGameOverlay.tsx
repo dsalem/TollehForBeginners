@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import TableIllustration from "./TableIllustration";
 import FriendsPanel, { turnLabel } from "./FriendsPanel";
 import styles from "./FriendsPanel.module.css";
@@ -14,6 +14,7 @@ type GameStats = {
 };
 
 type Props = {
+  history: ReactNode;
   social: Social;
   challenged: User | null;
   onInvite: (friend: User) => void;
@@ -44,6 +45,7 @@ type Props = {
 };
 
 export default function StartGameOverlay({
+  history,
   social,
   challenged,
   onInvite,
@@ -322,6 +324,7 @@ export default function StartGameOverlay({
                 Daily puzzle
               </button>
             </div>
+            {history}
             {mode === "Online" && (
               <form
                 className="join"

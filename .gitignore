@@ -14,6 +14,8 @@ venv/
 backend/stats.db
 backend/stats.db-shm
 backend/stats.db-wal
+backend/rollouts.db
+backend/rollouts.db-*
 
 # Local dev server logs from `npm run dev` redirected output
 frontend/dev.err.log

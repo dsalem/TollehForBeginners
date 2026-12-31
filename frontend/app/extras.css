@@ -1,17 +1,14 @@
 /* Controls that remain available at the table and inside native fullscreen. */
-.mast .settings-trigger { display: grid; place-items: center; padding: 0; width: 42px; }
+.mast .settings-trigger { display: grid; place-items: center; padding: 0; width: 44px; min-height: 44px; }
 .table-settings, .game-break {
   color: #193a32;
   border-radius: 18px;
   width: min(94vw, 440px);
-  max-height: 94dvh;
   padding: clamp(16px, 4vw, 26px);
-  margin: auto;
-  overflow: auto;
   border: 1px solid #b99459;
 }
 .table-settings:not([open]), .game-break:not([open]) { display: none; }
-.table-settings[open], .game-break[open] { display: grid; gap: 19px; }
+.table-settings[open], .game-break[open] { display: grid; grid-auto-rows: max-content; gap: 19px; }
 .table-settings::backdrop, .game-break::backdrop { background: #061e1be0; }
 .table-settings label { display: flex; gap: 10px; align-items: center; font-size: 15px; cursor: pointer; }
 .table-settings input { min-height: auto; width: 19px; height: 19px; accent-color: var(--green); }
@@ -143,7 +140,6 @@
   .board-praise { animation: none; }
 }
 @media (max-width: 460px) {
-  .mast .settings-trigger { width: 35px; }
   .playing .mast .brand { font-size: 21px; }
   .playing .mast .quiet { padding-inline: 7px; }
   .playing .mast { flex-wrap: wrap; padding-block: 6px; }

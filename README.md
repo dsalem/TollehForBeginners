@@ -43,6 +43,20 @@ In longer matches, the recap between games shows the points earned and the new s
 
 Computer and online opponent turns play one move at a time. Use **Skip animation** to jump ahead or **Replay last turn** before rolling to see it again. Tap your next legal move while a checker is moving to speed up the sequence. Press Space to roll when the board is ready and no control has keyboard focus.
 
+## Game history and rollouts
+
+**Game history** is below **Learn & practice** in the lobby. The browser saves the latest 20 matches you finish or open on this device, separately for each account and for guests. Reopening a match lets you replay any turn without counting the result again. Removing a review keeps your stats. Clearing site data removes the local archive.
+
+After the final game of a server match, the server automatically checks up to five human decisions. It reserves space for both costly errors and close plays graded good. You can start another game or close the page while analysis runs. To check back during the next match, choose **Save & leave**, open **Game history**, select the finished match and pick a turn under **Rollout analysis**. Return to the lobby and choose **Resume match** to continue playing.
+
+Each automatic rollout tests 216 sequences of future rolls, up to six turns ahead. Choose **Run deeper analysis** for 1,296 sequences up to eight turns ahead. You can also open **All turns** and choose **Rollout** for another decision, including a good play or an opponent's move. Passes and forced plays need no comparison. Offline games keep their normal review without server rollouts.
+
+The analysis compares the played position, the original full-turn recommendation when available, and a shortlist of leading alternatives. It combines equivalent move orders. Each play faces the same dice in each trial. GNU Backgammon selects replies for both sides and estimates the remaining win chance at the turn limit, using the original score and a fixed cube. Results leave the original grades and ratings unchanged.
+
+The ± value is an approximate 95% margin for the gap in percentage points, adjusted for comparing several plays. **Too close to call** means another sample of rolls could reasonably change their order. More trials generally narrow the margin. The margin only measures sampling uncertainty. The evaluator, turn limit and shortlist can also affect which play comes out ahead.
+
+Return within seven days to collect pending results or request a deeper run. Completed comparisons downloaded to the browser stay with the saved match after the server copy expires.
+
 ## Friends and rated matches
 
 1. Open **Friends & ratings** on the new game screen. Choose **Create account** or sign in. You can still play as a guest. Usernames use 3–20 letters (A–Z), digits or underscores and ignore capitalization. Save your password because there is no password reset. Sign-in lasts up to 30 days. Sign out on shared devices.
@@ -221,7 +235,8 @@ The frontend runs on Vercel. The Python game server runs independently on Railwa
 - Deploy `backend/` as the Railway service root using its Dockerfile. The image tests the native GNU Backgammon engine while building. The server listens on `PORT` (default 8000). Set the health check to `/health` and enable sleeping when idle.
 - Attach a persistent volume at `/data` and set `TOLLEH_STATS_DB=/data/stats.db`. The API creates tables for accounts, sessions, friends and results in this SQLite file on startup. Keep it on persistent storage and include it in backups. Match snapshots use Railway’s volume mount path automatically. Use `TOLLEH_DATA_DIR` to select a different match storage directory or test persistence locally.
 - Set Vercel’s production `NEXT_PUBLIC_API_BASE_URL` to the service’s public HTTPS origin and rebuild when it changes. The browser derives the secure WebSocket address from the same origin.
-- **Resume match** restores this browser’s latest saved match, including a committed roll. Submit checker moves before leaving if you want them saved. Confirming **New game** clears the browser’s resume option. Rated matches also appear under **Friends & ratings → In progress** across devices. Disk snapshots expire seven days after the last saved action.
+- **Save & leave** keeps the current server match available under **Resume match**, including a committed roll. Submit checker moves before leaving if you want them saved. Starting another server match can replace the browser’s resume slot. Rated matches also appear under **Friends & ratings → In progress** across devices. Disk snapshots expire seven days after the last saved action.
+- Post-match analysis requires `gnubg-nn==1.1.0a6` (included in the Docker image). Run a single API worker. It keeps a seven-day queue in `rollouts.db` beside match snapshots, or beside the stats database if no match directory is configured. A separate low-priority process analyzes one position at a time. Interrupted jobs resume at startup. Configure persistent match storage so players can retrieve reports after a restart.
 
 If a Railway trial ends and the service stops, select **Free** on [Railway’s Plans page](https://railway.com/workspace/plans), then redeploy the latest successful deployment of the existing service. Keep the volume and domain attached. Verify `/health`, start a game, finish a turn, and reload to test **Resume match**.
 

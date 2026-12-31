@@ -5,6 +5,7 @@ import os
 import subprocess
 from bisect import bisect_right
 from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import Enum
@@ -54,10 +55,32 @@ from .cube_review import CubeReview, review_page
 from .luck import LuckAnalysis, analyze_luck
 from .match_luck import MatchLuck, summarize
 from .resignation import computer_resignation
+from .rollout_jobs import RolloutJobs, RolloutQueueFull
 from .shots import HitRisk, hit_risk
 from .snapshots import SnapshotStore
 
-app = FastAPI(title="Backgammon API")
+
+@asynccontextmanager
+async def _lifespan(application: FastAPI):
+    # Only the serving process owns the worker, never an import or a native child.
+    application.state.rollouts = None
+    if GnuBgEngine.is_available():
+        try:
+            jobs = RolloutJobs.configured()
+            jobs.start()
+            application.state.rollouts = jobs
+        except Exception:
+            logging.getLogger(__name__).exception("Post-match analysis unavailable")
+    try:
+        yield
+    finally:
+        if application.state.rollouts is not None:
+            application.state.rollouts.stop()
+            application.state.rollouts = None
+
+
+app = FastAPI(title="Backgammon API", lifespan=_lifespan)
+app.state.rollouts = None
 
 app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=3)
 app.add_middleware(
@@ -795,6 +818,18 @@ _lobby_json = TypeAdapter(OnlineLobby)
 
 
 def _save_game(game: GameState) -> None:
+    _save_snapshot(game)
+    if game.winner and app.state.rollouts is not None:
+        # A full queue or unavailable analysis disk must never undo a win.
+        try:
+            jobs = _automatic_rollouts(game, GAME_MOVE_HISTORY.get(game.game_id, []))
+            if jobs:
+                app.state.rollouts.enqueue(game.game_id, jobs)
+        except Exception:
+            logging.getLogger(__name__).exception("Could not queue post-match review")
+
+
+def _save_snapshot(game: GameState) -> None:
     session = ONLINE_GAME_SESSIONS.get(game.game_id)
     if game.winner and session and len(session.players) == 2 and not session.rating_result:
         session.rating_result = ratings.record_match(
@@ -2411,6 +2446,83 @@ async def step_computer_turn(game_id: str) -> GameStateResponse:
     response = _serialize_game_state(game)
     await BROADCASTS.broadcast_game_state(game)
     return response
+
+
+def _reviewable(game: GameState, turn: TurnHistoryEntry) -> bool:
+    # Old one-point records have an unambiguous score even without context.
+    grade = turn.analysis_result
+    return (
+        bool(turn.move_played.moves)
+        and (game.match_length == 1 or turn.match_context is not None)
+        and (not grade or grade.choice_count != 1)
+    )
+
+
+def _rollout_payload(turn: TurnHistoryEntry) -> dict:
+    # Only send position data to the worker. Never give it a live game,
+    # participants, dice seeds or knowledge of the actual subsequent rolls.
+    grade = turn.analysis_result
+    return {
+        "board": _serialize_board_state(turn.board_before).model_dump(mode="json"),
+        "player": turn.player.value,
+        "dice": [turn.dice_roll.die_1, turn.dice_roll.die_2],
+        "played": [[m.from_point, m.to_point] for m in turn.move_played.moves],
+        "hint": [[m.from_point, m.to_point] for m in grade.best_move.moves] if grade else None,
+        "context": list(turn.match_context or (1, 1, 1)),
+    }
+
+
+def _automatic_rollouts(game: GameState, history: list[TurnHistoryEntry]) -> dict[int, dict]:
+    """Give close alternatives a place alongside the most expensive errors."""
+    if not game.winner or len(history) != len(game.turn_history):
+        return {}
+    errors, close = [], []
+    for i, entry in enumerate(history):
+        if game.mode == GameMode.VS_COMPUTER and entry.player == COMPUTER_PLAYER:
+            continue
+        grade = entry.analysis_result
+        if grade is None or not _reviewable(game, entry):
+            continue
+        if grade.classification != MoveQualityClass.GOOD:
+            errors.append((grade.equity_loss, i))
+        else:
+            # Prefer a different final position over an equivalent move order.
+            close.append((grade.equity_loss, i))
+    errors.sort(reverse=True)
+    close.sort(reverse=True)
+    selected = errors[:3] + close[:2]
+    selected += (errors[3:] + close[2:])[:5 - len(selected)]
+    return {i: _rollout_payload(history[i]) for _, i in selected}
+
+
+def _finished_rollouts(game_id: str) -> tuple[GameState, list[TurnHistoryEntry], RolloutJobs]:
+    game = _get_game_or_404(game_id)
+    history = GAME_MOVE_HISTORY.get(game_id, [])
+    if not game.winner or len(history) != len(game.turn_history):
+        raise HTTPException(409, "Rollouts are available after the match.")
+    if app.state.rollouts is None:
+        raise HTTPException(503, "Rollout analysis is unavailable on this server.")
+    return game, history, app.state.rollouts
+
+
+@app.get("/games/{game_id}/rollouts")
+def rollout_status(game_id: str) -> dict:
+    _, _, jobs = _finished_rollouts(game_id)
+    return jobs.status(game_id)
+
+
+@app.post("/games/{game_id}/rollouts/{index}", status_code=202)
+def request_rollout(game_id: str, index: int) -> dict:
+    game, history, jobs = _finished_rollouts(game_id)
+    if not 0 <= index < len(history):
+        raise HTTPException(404, "That turn is unavailable.")
+    if not _reviewable(game, history[index]):
+        raise HTTPException(409, "This turn has no choice or is missing its original match score.")
+    try:
+        jobs.enqueue(game_id, {index: _rollout_payload(history[index])}, full=True)
+    except RolloutQueueFull as exc:
+        raise HTTPException(429, "The analysis queue is full. Please try again later.") from exc
+    return jobs.status(game_id)
 
 
 @app.get("/games/{game_id}/computer-review", response_model=dict[int, PostMoveAnalysisResponse])
