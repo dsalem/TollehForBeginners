@@ -1,0 +1,45 @@
+name: Deploy production
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  frontend:
+    if: github.repository == 'dsalem/TollehForBeginners' && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm install --global vercel@69.12.0
+      - uses: vercel/authenticate-cli-action@1d60c0e74a487523ecfe0345df7d8045e187d70a # v1.0.0
+        with:
+          team: ${{ vars.VERCEL_ORG_ID }}
+          audience: https://github.com/dsalem
+      - name: Deploy frontend to Vercel
+        working-directory: frontend
+        env:
+          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+        run: vercel deploy --prod --yes --non-interactive --meta gitCommitSha="$GITHUB_SHA" --meta gitCommitRef=main
+      - name: Check the production site
+        run: |
+          status=$(curl --fail --silent --show-error --retry 5 --retry-all-errors --max-time 60 \
+            --output "$RUNNER_TEMP/index.html" --write-out '%{http_code}' https://frontend-cyan-two-44.vercel.app/)
+          test "$status" = 200
+          grep -Fq '<title>Tolleh' "$RUNNER_TEMP/index.html"

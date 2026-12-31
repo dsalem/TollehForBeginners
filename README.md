@@ -234,6 +234,10 @@ For focused checks, run `python -m pytest backend/tests/test_practice.py backend
 
 ## Hosted play
 
+Every push to `main` starts [Deploy production](.github/workflows/deploy.yml). The frontend job deploys `frontend/` to Vercel and checks that the production domain serves the game. See [GitHub Actions](https://github.com/dsalem/TollehForBeginners/actions/workflows/deploy.yml) for results.
+
+Vercel uses the repository variables `VERCEL_ORG_ID` and `VERCEL_PROJECT_ID` and a short-lived credential from the `tolleh-main-frontend` OIDC policy. Update the policy if you rename the workflow file or change the production branch.
+
 The frontend runs on Vercel. The Python game server runs independently on Railway. Keep a single replica and one Uvicorn worker so online players share the same board and WebSocket connections.
 
 - Deploy `backend/` as the Railway service root using its Dockerfile. The image tests the native GNU Backgammon engine while building. The server listens on `PORT` (default 8000). Set the health check to `/health` and enable sleeping when idle.
