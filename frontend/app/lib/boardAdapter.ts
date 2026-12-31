@@ -32,6 +32,10 @@ export type SingleCheckerMovePayload = {
   to_borne_off: boolean;
 };
 
+export function moveToLabel(move: SingleCheckerMovePayload) {
+  return (move.from_point ?? "Bar") + " → " + (move.to_point ?? "Off");
+}
+
 export type TurnMoveResponse = {
   player: PlayerColor;
   dice_roll: DiceRoll;

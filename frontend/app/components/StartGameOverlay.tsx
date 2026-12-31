@@ -97,10 +97,10 @@ export default function StartGameOverlay({
   };
   const code = joinCodeInput.trim();
   const labels = {
-    BEGINNER: "Picks at random from the five best plays, with equal chances.",
-    INTERMEDIATE: "Favors the best of the top three plays (50%, 30%, 20%).",
-    ADVANCED: "Picks the best play 80% of the time and the second best 20%.",
-    EXPERT: "Always picks the engine’s highest-ranked play.",
+    BEGINNER: "Chooses randomly from the five best plays.",
+    INTERMEDIATE: "Chooses from the top three plays (50%, 30%, 20%).",
+    ADVANCED: "Picks the best play 80% of the time, second best 20%.",
+    EXPERT: "Always chooses the highest-ranked play.",
   };
   const gamesPlayed =
     stats &&
@@ -283,9 +283,8 @@ export default function StartGameOverlay({
                 <input type="checkbox" checked={offline} disabled={disconnected || isBusy}
                   onChange={(event) => { setPreferOffline(event.target.checked); clearError(); }} />
                 <span>Play offline
-                  <small>{offline
-                    ? mode === "Computer" ? "Basic opponent and hints · Saved on this device" : "Pass and play · Saved on this device"
-                    : "Start a game you can finish without internet."}</small>
+                  {offline && <small>{mode === "Computer"
+                    ? "Basic opponent and hints · Saved on this device" : "Pass and play · Saved on this device"}</small>}
                 </span>
               </label>
             )}
@@ -309,22 +308,6 @@ export default function StartGameOverlay({
                     : "Play vs computer"}
               <span aria-hidden>→</span>
             </button>
-            <div className={styles.learn} role="group" aria-label="Learn backgammon">
-              <button disabled={isBusy} onClick={onLearn}>
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden>
-                  <path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/>
-                </svg>
-                Learn &amp; practice
-              </button>
-              <button disabled={isBusy} onClick={onDaily}>
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-                  <rect x="3" y="5" width="18" height="16" rx="3"/>
-                  <path d="M3 10h18M8 3v4m8-4v4m-7 8 2 2 4-4"/>
-                </svg>
-                Daily puzzle
-              </button>
-            </div>
-            {history}
             {mode === "Online" && (
               <form
                 className="join"
@@ -351,21 +334,39 @@ export default function StartGameOverlay({
                 <button disabled={isBusy || social.loading || code.length !== 6}>Join</button>
               </form>
             )}
-            <button className="friends-link" onClick={switchView} disabled={isBusy || disconnected}>
-              <svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                strokeWidth="1.7" strokeLinecap="round" aria-hidden>
-                <circle cx="9" cy="7" r="4" />
-                <path d="M2 21v-2a7 6 0 0 1 14 0v2M16 3a4 4 0 0 1 0 8M18 14q4 1 4 6v1" />
-              </svg>
-              <span>
-                Friends &amp; ratings
-                <small>{disconnected ? "Connect to the internet to play friends" : social.user ? `@${social.user.username} · ${social.user.rating} Elo`
-                  : social.loading ? "Checking account…" : "Sign in or create an account"}</small>
-                {!!social.matches.length && <small>{social.matches.length} in progress · {ready.length} to play</small>}
-              </span>
-              {requests > 0 && <b aria-label={`${requests} friend requests`}>{requests}</b>}
-              <span aria-hidden>›</span>
-            </button>
+            <div className={styles.shortcuts}>
+              <div className={styles.learn} role="group" aria-label="Learn backgammon">
+                <button disabled={isBusy} onClick={onLearn}>
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden>
+                    <path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/>
+                  </svg>
+                  Learn &amp; practice
+                </button>
+                <button disabled={isBusy} onClick={onDaily}>
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                    <rect x="3" y="5" width="18" height="16" rx="3"/>
+                    <path d="M3 10h18M8 3v4m8-4v4m-7 8 2 2 4-4"/>
+                  </svg>
+                  Daily puzzle
+                </button>
+              </div>
+              {history}
+              <button className="friends-link" onClick={switchView} disabled={isBusy || disconnected}>
+                <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                  strokeWidth="1.7" strokeLinecap="round" aria-hidden>
+                  <circle cx="9" cy="7" r="4" />
+                  <path d="M2 21v-2a7 6 0 0 1 14 0v2M16 3a4 4 0 0 1 0 8M18 14q4 1 4 6v1" />
+                </svg>
+                <span>
+                  Friends &amp; ratings
+                  <small>{disconnected ? "Connect to the internet to play friends" : social.user ? `@${social.user.username} · ${social.user.rating} Elo`
+                    : social.loading ? "Checking account…" : "Sign in or create an account"}</small>
+                  {!!social.matches.length && <small>{social.matches.length} in progress · {ready.length} to play</small>}
+                </span>
+                {requests > 0 && <b aria-label={`${requests} friend requests`}>{requests}</b>}
+                <span aria-hidden>›</span>
+              </button>
+            </div>
           </>
         )}
         {error && <p role="alert">{error}</p>}

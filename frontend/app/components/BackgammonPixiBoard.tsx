@@ -22,6 +22,7 @@ import RollButton from "./RollButton";
 import { FinishTurnButton, UndoButton } from "./TurnActionButton";
 import type { Flight, Slot } from "../lib/turnPlayback";
 import { playFlight, tossDice, type Anchor } from "../lib/boardMotion";
+import { labelHeight, reviewArrows } from "../lib/reviewArrows";
 import {
   boardMaterials,
   drawCheckerStone,
@@ -102,10 +103,6 @@ const POINT_W = HALF_W / 6;
 const ROW_H = (BOARD_H - 22) / 2;
 const BAR_X = BOARD_X + HALF_W + GAP;
 const SIDE_X = BOARD_X + BOARD_W + 18;
-
-const ARROW_GOLD = 0xf2c94c;
-const ARROW_GOLD_EDGE = 0x7c5a00;
-const ARROW_GOLD_GLOW = 0xfff1b8;
 
 const pointRowsWhite = {
   topLeft: [13, 14, 15, 16, 17, 18],
@@ -317,24 +314,11 @@ function pointAnchor(geos: PointGeometry[], pointNumber: number): LocCoord | nul
   return { x: cx, y: cy };
 }
 
-function barAnchor(player: PlayerColor, flipBoard: boolean): LocCoord {
-  const cx = BAR_X + BAR / 2;
-  // WHITE perspective: WHITE on the lower half (their home is bottom-right),
-  // BLACK on the upper half. Flip swaps which side each player occupies.
-  const whiteAtLowerHalf = !flipBoard;
-  const isLower = (player === "WHITE") === whiteAtLowerHalf;
-  const cy = isLower ? BOARD_Y + BOARD_H * 0.62 : BOARD_Y + BOARD_H * 0.38;
-  return { x: cx, y: cy };
-}
-
 function borneOffAnchor(player: PlayerColor, flipBoard: boolean): LocCoord {
-  const cx = SIDE_X + (SIDE - 16) / 2;
-  // WHITE perspective: WHITE bears off into the bottom tray (their home),
-  // BLACK into the top tray. Flip swaps the two trays' owners.
-  const whiteInBottom = !flipBoard;
-  const isBottom = (player === "WHITE") === whiteInBottom;
-  const cy = isBottom ? BOARD_Y + ROW_H + 20 + (ROW_H - 10) / 2 : BOARD_Y + (ROW_H - 10) / 2;
-  return { x: cx, y: cy };
+  // Aim just inside the tray, clear of both the pip and bear-off counts.
+  const isBottom = (player === "WHITE") !== flipBoard;
+  const top = BOARD_Y + (isBottom ? ROW_H + 20 : 0);
+  return { x: SIDE_X + 6, y: top + ROW_H * 0.7 };
 }
 
 function moveAnchors(
@@ -349,7 +333,7 @@ function moveAnchors(
   flipBoard: boolean,
 ): { from: LocCoord; to: LocCoord } | null {
   const from = move.from_bar
-    ? barAnchor(player, flipBoard)
+    ? slotAnchor(geos, { location: "bar", index: 0 }, player, flipBoard)
     : move.from_point !== null
       ? pointAnchor(geos, move.from_point)
       : null;
@@ -362,43 +346,15 @@ function moveAnchors(
   return { from, to };
 }
 
-function drawArrow(
-  parent: Container,
-  from: LocCoord,
-  to: LocCoord,
-  index: number,
-  total: number,
-): void {
-  const dx = to.x - from.x;
-  const dy = to.y - from.y;
-  const dist = Math.hypot(dx, dy) || 1;
-  const curveSign = (index % 2 === 0 ? -1 : 1) * (total > 1 ? 1 : 0.6);
-  const lift = Math.min(120, dist * 0.25) * (total > 1 ? 1 : 0.85);
-  const px = -dy / dist;
-  const py = dx / dist;
-  const cx = (from.x + to.x) / 2 + px * lift * curveSign;
-  const cy = (from.y + to.y) / 2 + py * lift * curveSign;
-
-  const glow = new Graphics();
-  glow
+function drawArrow(parent: Container, { from, to, cx, cy }: ReturnType<typeof reviewArrows>[number]) {
+  const arrow = parent.addChild(new Graphics());
+  arrow
     .moveTo(from.x, from.y)
     .quadraticCurveTo(cx, cy, to.x, to.y)
-    .stroke({ color: ARROW_GOLD_GLOW, width: 12, alpha: 0.35 });
-  parent.addChild(glow);
-
-  const shaft = new Graphics();
-  shaft
+    .stroke({ color: palette.bestMarkEdge, width: 10 })
     .moveTo(from.x, from.y)
     .quadraticCurveTo(cx, cy, to.x, to.y)
-    .stroke({ color: ARROW_GOLD, width: 6, alpha: 0.95 });
-  parent.addChild(shaft);
-
-  const edge = new Graphics();
-  edge
-    .moveTo(from.x, from.y)
-    .quadraticCurveTo(cx, cy, to.x, to.y)
-    .stroke({ color: ARROW_GOLD_EDGE, width: 2, alpha: 0.65 });
-  parent.addChild(edge);
+    .stroke({ color: palette.bestMarkFill, width: 6 });
 
   const tdx = to.x - cx;
   const tdy = to.y - cy;
@@ -413,32 +369,10 @@ function drawArrow(
   const leftY = baseY + ux * headWidth;
   const rightX = baseX - -uy * headWidth;
   const rightY = baseY - ux * headWidth;
-  const head = new Graphics();
-  head
+  arrow
     .poly([to.x, to.y, leftX, leftY, rightX, rightY])
-    .fill({ color: ARROW_GOLD, alpha: 0.98 })
-    .stroke({ color: ARROW_GOLD_EDGE, width: 1.5, alpha: 0.85 });
-  parent.addChild(head);
-
-  const dot = new Graphics();
-  dot
-    .circle(from.x, from.y, 5)
-    .fill({ color: ARROW_GOLD, alpha: 0.95 })
-    .stroke({ color: ARROW_GOLD_EDGE, width: 1.5, alpha: 0.85 });
-  parent.addChild(dot);
-
-  const label = new Text({
-    text: String(index + 1),
-    style: new TextStyle({
-      fill: 0x2a1a08,
-      fontFamily: typography.fontFamily,
-      fontSize: 12,
-      fontWeight: "bold",
-    }),
-  });
-  label.x = from.x + 7;
-  label.y = from.y - 7;
-  parent.addChild(label);
+    .fill(palette.bestMarkFill)
+    .stroke({ color: palette.bestMarkEdge, width: 2 });
 }
 
 export default function BackgammonPixiBoard({
@@ -715,13 +649,17 @@ export default function BackgammonPixiBoard({
     if (!overlay) return;
     overlay.removeChildren().forEach((child) => child.destroy({ children: true }));
     if (!bestArrows || !arrowsVisible) return;
-    const moves = bestArrows.moves;
-    const total = moves.length;
-    moves.forEach((move, i) => {
-      const anchors = moveAnchors(geometries, move, bestArrows.player, flipBoard);
-      if (!anchors) return;
-      drawArrow(overlay, anchors.from, anchors.to, i, total);
-    });
+    const paths = bestArrows.moves.map(move => moveAnchors(geometries, move, bestArrows.player, flipBoard));
+    const arrows = reviewArrows(paths, HEIGHT / 2);
+    for (const arrow of arrows) drawArrow(overlay, arrow);
+    // Draw labels last so crossing arrows never strike through a number.
+    for (const { label: { x, y, text, width } } of arrows) {
+      overlay.addChild(new Graphics()
+        .roundRect(x - width / 2, y - labelHeight / 2, width, labelHeight, labelHeight / 2)
+        .fill(palette.bestMarkFill)
+        .stroke({ color: palette.textInk, width: 2.5 }));
+      addText(overlay, text, x, y, 26).anchor.set(0.5);
+    }
   };
 
   const draw = () => {

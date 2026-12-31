@@ -19,7 +19,8 @@ import { atGameBreak, canBlockOpponent, goodPlay } from "./lib/coaching";
 import { defaults, enableSounds, loadPreferences, pieces, savePreferences, tableSound } from "./lib/tableSettings";
 import { recordLearningMatch, recordCubeReview, type LearningStart } from "./lib/learning";
 const LearningCenter = dynamic(() => import("./components/LearningCenter"), { ssr: false });
-import MistakeCard from "./components/MistakeCard";
+import MoveReview from "./components/MoveReview";
+import MoveSequence from "./components/MoveSequence";
 import GameOverBanner from "./components/GameOverBanner";
 import GameMenu from "./components/GameMenu";
 import { FinishTurnButton, UndoButton } from "./components/TurnActionButton";
@@ -33,11 +34,12 @@ import type { MatchLuck as LuckSummary } from "./lib/matchLuck";
 import { deviceSeed, diceRecord, type DiceStart } from "./lib/diceRecord";
 import { useDiceReport } from "./lib/useDiceReport";
 import { perfFromMoveHistory } from "./lib/perfRating";
-import MistakeHistory, { type MistakeHistoryEntry } from "./components/MistakeHistory";
+import TurnHistory from "./components/TurnHistory";
 import ReviewTurnPicker, { type ReviewScope } from "./components/ReviewTurnPicker";
 import {
   adaptBoardForRenderer,
   computePipCount,
+  moveToLabel,
   type BoardState,
   type DiceRoll,
   type PlayerColor,
@@ -119,20 +121,6 @@ function onlineMatch(joined: JoinLobbyResponse): SavedMatch {
       lobbyCode: joined.lobby_code,
     },
   };
-}
-
-function moveToLabel(move: SingleCheckerMovePayload): string {
-  const source = move.from_bar ? "BAR" : `P${move.from_point ?? "?"}`;
-  const destination = move.to_borne_off ? "OFF" : `P${move.to_point ?? "?"}`;
-  return `${source} → ${destination}`;
-}
-
-function turnMoveToLabel(turnMove: TurnMoveResponse): string {
-  if (turnMove.moves.length === 0) {
-    return "No legal moves (pass)";
-  }
-
-  return turnMove.moves.map((move) => moveToLabel(move)).join(", ");
 }
 
 function formatPercent(value: number): string {
@@ -497,8 +485,7 @@ export default function Home() {
   const [legalFailed, setLegalFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
-  const [postMoveFeedback, setPostMoveFeedback] = useState<PostMoveAnalysisResponse | null>(null);
-  const [pauseReview, setPauseReview] = useState(true);
+  const [liveFeedback, setPostMoveFeedback] = useState<PostMoveAnalysisResponse | null>(null);
   const [awaitingReviewAck, setAwaitingReviewAck] = useState(false);
   const [mistakeCardDismissed, setMistakeCardDismissed] = useState(false);
   const [arrowsVisible, setArrowsVisible] = useState(true);
@@ -518,7 +505,7 @@ export default function Home() {
     setMistakeCardDismissed(false);
     setArrowsVisible(true);
     setReplay(null);
-  }, [postMoveFeedback]);
+  }, [liveFeedback]);
   const [computerDifficulty, setComputerDifficulty] = useState<ComputerDifficulty>("BEGINNER");
   useEffect(() => { setComputerDifficulty(loadDifficulty()); }, []);
   const [matchLength, setMatchLength] = useState<1 | 3 | 5 | 7 | 9>(1);
@@ -618,6 +605,10 @@ export default function Home() {
     : awaitingReviewAck && game && !game.winner ? game.move_history.length - 1 : null;
   const reviewedEntry = !watching && reviewIndex !== null ? game?.move_history[reviewIndex] : null;
   const reviewTurnNumber = reviewedEntry && reviewIndex !== null ? reviewIndex + 1 : undefined;
+  const postMoveFeedback = reviewScope && reviewedEntry ? reviewedEntry.analysis_result : liveFeedback;
+  const reviewPlay = reviewedEntry?.move_played ??
+    (!mistakeCardDismissed && !game?.winner && postMoveFeedback?.classification !== "GOOD"
+      ? postMoveFeedback?.your_move : null);
   const blindReview = !!reviewedEntry && awaitingReviewAck && !reviewScope &&
     game?.mode === "VS_COMPUTER" && !answerShown;
   const paused = Boolean(reviewedEntry || gameBreak || learning);
@@ -764,31 +755,18 @@ export default function Home() {
     return game.move_history[selectedHistoryIndex] ?? null;
   }, [game?.move_history, selectedHistoryIndex]);
 
-  const mistakeHistoryEntries = useMemo<MistakeHistoryEntry[]>(() => {
-    if (!game?.move_history) return [];
-    const entries: MistakeHistoryEntry[] = [];
-    game.move_history.forEach((entry, index) => {
-      if (game.mode === "VS_COMPUTER" && entry.player === "BLACK") return;
-      const analysis = entry.analysis_result;
-      if (!analysis || analysis.classification === "GOOD") return;
-      entries.push({
-        index,
-        player: entry.player,
-        moveLabel: turnMoveToLabel(entry.move_played),
-        classification: analysis.classification,
-        equityLoss: analysis.equity_loss,
-        timestamp: entry.timestamp,
-      });
+  const mistakes = useMemo(() => {
+    const indices: number[] = [];
+    game?.move_history.forEach((turn, index) => {
+      if (game.mode === "VS_COMPUTER" && turn.player === "BLACK") return;
+      if (turn.analysis_result && turn.analysis_result.classification !== "GOOD") indices.push(index);
     });
-    return entries.reverse();
+    return indices;
   }, [game?.mode, game?.move_history]);
 
   const reviewMistakes = useMemo(
-    () => mistakeHistoryEntries
-      .filter((item) => !isOnlineGame || item.player === onlinePlayerColor)
-      .map((item) => item.index)
-      .reverse(),
-    [mistakeHistoryEntries, isOnlineGame, onlinePlayerColor],
+    () => isOnlineGame ? mistakes.filter(i => game?.move_history[i].player === onlinePlayerColor) : mistakes,
+    [mistakes, isOnlineGame, onlinePlayerColor, game?.move_history],
   );
 
   const reviewTurn = (index: number, scope: ReviewScope) => {
@@ -801,7 +779,6 @@ export default function Home() {
     setReplay(null);
     setReviewScope(scope);
     setSelectedHistoryIndex(index);
-    setPostMoveFeedback(turn.analysis_result);
     setMistakeCardDismissed(false);
     setArrowsVisible(true);
   };
@@ -812,10 +789,6 @@ export default function Home() {
     setReviewScope(null);
     setPostMoveFeedback(null);
     cubeReview.select(index);
-  };
-
-  const handleSelectMistake = (index: number) => {
-    reviewTurn(index, reviewMistakes.includes(index) ? "mistakes" : "turns");
   };
 
   const startReplay = (move: TurnMoveResponse, source = selectedHistoryEntry) => {
@@ -1584,7 +1557,7 @@ export default function Home() {
       if (played && game.mode === "VS_COMPUTER" && !updated.winner && !wasAutoPlayedRef.current)
         setPraise(goodPlay(played.analysis_result));
       const analysis =
-        game.mode === "VS_COMPUTER" && !pauseReview ? null : (updated.post_move_analysis ?? null);
+        game.mode === "VS_COMPUTER" && !preferences.pauseReview ? null : (updated.post_move_analysis ?? null);
       setPostMoveFeedback(analysis);
       const isCorrectMove = Boolean(
         analysis &&
@@ -2239,7 +2212,11 @@ export default function Home() {
   );
   const settingsDialog = settingsOpen && (
     <TableSettings value={preferences} close={() => setSettingsOpen(false)}
-      change={value => { setPreferences(value); savePreferences(value); }} />
+      change={value => {
+        setPreferences(value);
+        savePreferences(value);
+        if (!value.pauseReview && awaitingReviewAck && !reviewScope) closeReview();
+      }} />
   );
   const recap = game && game.match_length > 1 && game.game_results?.length
     ? <GameRecap games={game.game_results} name={playerName} /> : null;
@@ -2305,7 +2282,7 @@ export default function Home() {
         </p>
         <p>
           <b>Use the dice.</b> The higher opening roll starts and uses both dice. Tap a highlighted
-          checker for the active die, drag it to a lit point, or choose a move from the list. Tap
+          checker for the active die, drag it to a lit point, or choose from Legal moves. Tap
           the dice to swap them before moving. Doubles give four moves.
         </p>
         <p>
@@ -2588,51 +2565,37 @@ export default function Home() {
                   close={closeReview} length={game.match_length}
                   onTurn={(index) => reviewTurn(index, "turns")}
                 />
-              ) : reviewedEntry || (postMoveFeedback && !mistakeCardDismissed && !game.winner) ? (
-                <MistakeCard
-                  key={reviewedEntry ? selectedHistoryIndex : "live"}
+              ) : reviewPlay ? (
+                <MoveReview
+                  key={reviewedEntry ? reviewIndex : "live"}
                   feedback={postMoveFeedback}
+                  played={reviewPlay}
                   inPlay={!game.winner}
                   onReveal={blindReview ? () => setAnswerShown(true) : undefined}
                   onRetry={reviewedEntry && reviewedEntry.move_played.moves.length &&
                     (game.winner || game.mode === "VS_COMPUTER")
                     ? () => { setReplay(null); setLearning(reviewedEntry); } : undefined}
-                  turnPicker={
-                    reviewedEntry && reviewScope && selectedHistoryIndex !== null ? (
-                      <>
-                        <ReviewTurnPicker
-                          turns={game.move_history}
-                          mistakes={reviewMistakes}
-                          index={selectedHistoryIndex}
-                          scope={reviewScope}
-                          onSelect={reviewTurn}
-                          onCube={reviewCube}
-                          cubeLabels={cubeReview.decisions.map((d) => cubeLabel(d, playerName(d.player)))}
-                        />
-                        {game.winner && renderLuck(selectedHistoryIndex)}
-                        {review && <RolloutButton review={review} turn={reviewedEntry} index={selectedHistoryIndex}
-                          name={playerName(reviewedEntry.player)} autoOpen={openRollout === selectedHistoryIndex}
-                          replay={move => startReplay(move, reviewedEntry)} />}
-                      </>
-                    ) : null
-                  }
-                  formatMove={(m) => turnMoveToLabel(m as TurnMoveResponse)}
+                  turnPicker={reviewedEntry && reviewScope && reviewIndex !== null && (
+                    <ReviewTurnPicker
+                      turns={game.move_history}
+                      mistakes={reviewMistakes}
+                      index={reviewIndex}
+                      scope={reviewScope}
+                      onSelect={reviewTurn}
+                      onCube={reviewCube}
+                      cubeLabels={cubeReview.decisions.map((d) => cubeLabel(d, playerName(d.player)))}
+                    />
+                  )}
+                  tools={game.winner && !game.offline && reviewedEntry && reviewIndex !== null && (
+                    <>
+                      {renderLuck(reviewIndex)}
+                      {review && <RolloutButton review={review} turn={reviewedEntry} index={reviewIndex}
+                        name={playerName(reviewedEntry.player)} autoOpen={openRollout === reviewIndex}
+                        replay={move => startReplay(move, reviewedEntry)} />}
+                    </>
+                  )}
                   onDismiss={closeReview}
-                  onReplayBest={
-                    hasBetterPostMove && postMoveFeedback?.best_move
-                      ? () => startReplay(postMoveFeedback.best_move as TurnMoveResponse, reviewedEntry ?? selectedHistoryEntry)
-                      : undefined
-                  }
-                  onReplayYour={
-                    reviewedEntry
-                      ? reviewedEntry.move_played.moves.length
-                        ? () => startReplay(reviewedEntry.move_played, reviewedEntry)
-                        : undefined
-                      : postMoveFeedback?.your_move
-                        ? () => startReplay(postMoveFeedback.your_move)
-                        : undefined
-                  }
-                  onContinue={closeReview}
+                  onReplay={move => startReplay(move, reviewedEntry ?? selectedHistoryEntry)}
                   arrowsVisible={!blindReview && arrowsVisible}
                   onToggleArrows={hasBetterPostMove ? () => setArrowsVisible((v) => !v) : undefined}
                 />
@@ -2644,16 +2607,13 @@ export default function Home() {
                       <GameOverBanner
                         onProgress={() => setLearning("progress")}
                         onPractice={retryIndex !== null ? () => setLearning(game.move_history[retryIndex]) : undefined}
-                        recap={<>
-                          {saveStatus === "failed"
-                            ? <p role="alert">Couldn’t save this match. Check browser storage before leaving.</p>
-                            : <small>{saveStatus === "saving" ? "Saving match…" : "Saved in Game history on this device"}</small>}
-                          {review && <RolloutSummary review={review} game={game} select={index => {
-                            reviewTurn(index, "turns");
-                            setOpenRollout(index);
-                          }} />}
-                          {recap}
-                        </>}
+                        recap={recap}
+                        archived={!!archived}
+                        saveStatus={saveStatus}
+                        rollout={review && <RolloutSummary review={review} game={game} select={index => {
+                          reviewTurn(index, "turns");
+                          setOpenRollout(index);
+                        }} />}
                         rematch={isOnlineGame && onlinePlayerId ? (
                           <>
                             <Rematch key={game.game_id} social={social} gameId={game.game_id} playerId={onlinePlayerId}
@@ -2716,7 +2676,12 @@ export default function Home() {
                 : null}
             </div>
             <aside className="turn paper">
-              <div aria-live="polite">
+              <div aria-live="polite" className="turn-heading">
+                {!isTurnLocked && !hasBetterPostMove && (
+                  <button disabled={!canAct} onClick={() => setGameMenu("menu")} aria-haspopup="dialog">
+                    Menu
+                  </button>
+                )}
                 <span className="eyebrow">
                   Turn {watching ? game.move_history.length : game.turn_number} ·{" "}
                   {activePlayer?.toLowerCase()}
@@ -2842,24 +2807,26 @@ export default function Home() {
                           )}
                         </div>
                         {pendingMoves.length > 0 && (
-                          <div className="draft">{pendingMoves.map(moveToLabel).join(" · ")}</div>
+                          <div className="draft"><MoveSequence turn={{ moves: pendingMoves }} /></div>
                         )}
                         {risk}
                         {!isDraftComplete && !isForcedPassTurn && (
                           <>
-                            <p>
-                              {barAllowedAsSource
-                                ? allowedNextMoves.length === 1
-                                  ? `Re-enter on point ${allowedNextMoves[0].to_point}. It’s the only legal entry.`
-                                  : "Re-enter from the bar first."
-                                : `Tap a highlighted ${game.current_turn.toLowerCase()} checker to move ${activeDieValue}, or drag it to choose a landing point.`}
-                            </p>
+                            {!hint && (
+                              <p>
+                                {barAllowedAsSource
+                                  ? allowedNextMoves.length === 1
+                                    ? `Re-enter on point ${allowedNextMoves[0].to_point}. It’s the only legal entry.`
+                                    : "Re-enter from the bar first."
+                                  : `Tap to move ${activeDieValue}, or drag to choose where to land.`}
+                              </p>
+                            )}
                             {hint && (
                               <div className="hint">
                                 <strong>
                                   {pendingMoves.length ? "Suggested finish" : "Suggested turn"}
                                 </strong>
-                                <div>{turnMoveToLabel(hint)}</div>
+                                <div><MoveSequence turn={hint} /></div>
                                 {hintReason && <small>{hintReason}</small>}
                                 <button disabled={!canTap} onClick={() => playStep(hint.moves[0])}>
                                   Try {moveToLabel(hint.moves[0])}
@@ -2870,55 +2837,33 @@ export default function Home() {
                           </>
                         )}
                         {!!allowedNextMoves.length && (
-                          <div className="choices" role="group" aria-label="Legal moves">
-                            {allowedNextMoves.map((move) => {
-                              const target = move.to_point
-                                ? interactionBoard?.points[move.to_point - 1]
-                                : null;
-                              const hit = target?.owner === opponent(game.current_turn);
-                              return (
-                                <button
-                                  key={moveKey(move)}
-                                  onClick={() => playStep(move)}
-                                  disabled={!canTap}
-                                >
-                                  {moveToLabel(move)}
-                                  {hit && <small> Hit</small>}
-                                </button>
-                              );
-                            })}
-                          </div>
+                          <details className="move-list">
+                            <summary>Legal moves ({allowedNextMoves.length})</summary>
+                            <div className="choices" role="group" aria-label="Legal moves">
+                              {allowedNextMoves.map((move) => {
+                                const target = move.to_point ? interactionBoard?.points[move.to_point - 1] : null;
+                                const hit = target?.owner === opponent(game.current_turn);
+                                return (
+                                  <button key={moveKey(move)} onClick={() => playStep(move)} disabled={!canTap}>
+                                    {moveToLabel(move)}
+                                    {hit && <small> Hit</small>}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </details>
                         )}
                       </>
                     )}
                   </>
                 )
               )}
-              {!isTurnLocked && !hasBetterPostMove && (
-                <button className="resign-link" disabled={!canAct} onClick={() => setGameMenu("resign")}>
-                  Resign game
-                </button>
-              )}
-              {game.mode === "VS_COMPUTER" && (
-                <label className="pause-review">
-                  <input
-                    type="checkbox"
-                    checked={pauseReview}
-                    disabled={isBusy}
-                    onChange={(e) => {
-                      setPauseReview(e.target.checked);
-                      if (!e.target.checked && postMoveFeedback) closeReview();
-                    }}
-                  />
-                  Pause to review mistakes
-                </label>
-              )}
               {latestTurn && !watching && (
                 <div className="last">
                   <span className="eyebrow">Last play · {playerName(latestTurn.player)}</span>
                   <div>
                     {latestTurn.dice_roll.die_1}–{latestTurn.dice_roll.die_2} ·{" "}
-                    {turnMoveToLabel(latestTurn)}
+                    <MoveSequence turn={latestTurn} />
                   </div>
                   {entry &&
                     latestTurn.moves.length > 0 &&
@@ -2945,21 +2890,25 @@ export default function Home() {
           {analysis && !reviewedEntry && (
             <details className="paper review">
               <summary>Compare moves from the start of this turn</summary>
-              <p>{analysis.ranking_method}</p>
-              {analysis.candidates.slice(0, 5).map((c, i) => (
-                <p key={i}>
-                  <b>{turnMoveToLabel(c.move)}</b> · {formatPercent(c.evaluation.win_probability)}{" "}
-                  win · {c.equity.toFixed(3)} equity
-                </p>
-              ))}
+              <table className="analysis-table">
+                <thead><tr><th>Play</th><th>Win chance</th><th>Equity</th></tr></thead>
+                <tbody>
+                  {analysis.candidates.slice(0, 5).map((c, i) => (
+                    <tr key={i}>
+                      <td><MoveSequence turn={c.move} /></td>
+                      <td>{formatPercent(c.evaluation.win_probability)}</td>
+                      <td>{c.equity.toFixed(3)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <small>{analysis.ranking_method}</small>
             </details>
           )}
           {!!game.move_history.length && (
             <details className="paper review">
               <summary>
-                Match review · {game.move_history.length}{" "}
-                {game.move_history.length === 1 ? "turn" : "turns"} · {mistakeHistoryEntries.length}{" "}
-                {game.match_length > 1 && "checker "}{mistakeHistoryEntries.length === 1 ? "mistake" : "mistakes"}
+                Match review · {game.move_history.length} {game.move_history.length === 1 ? "turn" : "turns"}
               </summary>
               {game.post_game_review && (
                 <p>
@@ -2970,30 +2919,9 @@ export default function Home() {
                 </p>
               )}
               {cubeReviewButton}
-              <MistakeHistory
-                entries={mistakeHistoryEntries}
-                selectedIndex={selectedHistoryIndex}
-                onSelect={handleSelectMistake}
-              />
-              <h3>Move history</h3>
-              <div className="log">
-                {game.move_history.map((entry, i) => (
-                  <button
-                    key={entry.timestamp + i}
-                    aria-pressed={selectedHistoryIndex === i}
-                    onClick={() => reviewTurn(i, "turns")}
-                  >
-                    <b>
-                      {i + 1}. {playerName(entry.player)}
-                    </b>
-                    <span>
-                      {entry.dice_roll.die_1}–{entry.dice_roll.die_2} ·{" "}
-                      {turnMoveToLabel(entry.move_played)}
-                    </span>
-                    <small>{entry.analysis_result?.classification}</small>
-                  </button>
-                ))}
-              </div>
+              <TurnHistory turns={game.move_history} mistakes={mistakes} selected={selectedHistoryIndex}
+                name={playerName} onSelect={(index, filtered) =>
+                  reviewTurn(index, filtered && reviewMistakes.includes(index) ? "mistakes" : "turns")} />
               {selectedHistoryEntry && (
                 <p>
                   {formatHistoryTimestamp(selectedHistoryEntry.timestamp)} ·{" "}
@@ -3002,11 +2930,9 @@ export default function Home() {
                   to{" "}
                   {computePipCount(selectedHistoryEntry.board_after, selectedHistoryEntry.player)}{" "}
                   pips.
-                  {selectedHistoryEntry.analysis_result && (
-                    <>
-                      {" "}
-                      Best play {turnMoveToLabel(selectedHistoryEntry.analysis_result.best_move)} ·
-                      Equity lost {selectedHistoryEntry.analysis_result.equity_loss.toFixed(3)}
+                  {!blindReview && selectedHistoryEntry.analysis_result && (
+                    <> Best play <MoveSequence turn={selectedHistoryEntry.analysis_result.best_move} /> · Equity lost{" "}
+                      {selectedHistoryEntry.analysis_result.equity_loss.toFixed(3)}
                     </>
                   )}
                 </p>

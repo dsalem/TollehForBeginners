@@ -44,6 +44,9 @@ export default function TableSettings({ value, change, close }: {
       }}/> Dice and checker sounds</label>
       <label><input type="checkbox" checked={value.risk} onChange={e => change({...value, risk: e.target.checked})}/>
         Show hit odds against the computer</label>
+      <label><input type="checkbox" checked={value.pauseReview}
+        onChange={event => change({ ...value, pauseReview: event.target.checked })} />
+        Pause to review mistakes against the computer</label>
       <button className="primary" onClick={close}>Done</button>
     </dialog>
   );

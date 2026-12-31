@@ -59,20 +59,6 @@ export function tierForPR(pr: number): PerfTier {
   return "Beginner";
 }
 
-/** Tier → CSS class suffix used by GameOverBanner so the same colour ramp
- *  stays in CSS rather than inlined in JSX. World Class = gold/green,
- *  Beginner = red/grey, with a smooth ramp in between. */
-export function tierClass(tier: PerfTier): string {
-  switch (tier) {
-    case "World Class":  return "perf-tier-world-class";
-    case "Expert":       return "perf-tier-expert";
-    case "Advanced":     return "perf-tier-advanced";
-    case "Intermediate": return "perf-tier-intermediate";
-    case "Casual":       return "perf-tier-casual";
-    case "Beginner":     return "perf-tier-beginner";
-  }
-}
-
 export function computePerfFor(
   moves: AnalyzedMove[],
   player: "WHITE" | "BLACK",

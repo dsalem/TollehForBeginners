@@ -1,4 +1,4 @@
-import type { BoardState, SingleCheckerMovePayload as Move } from "./boardAdapter";
+import { moveToLabel, type BoardState, type SingleCheckerMovePayload as Move } from "./boardAdapter.ts";
 import { dailyClues, dailyPositions } from "./dailyPositions.ts";
 import type { CheckerSkill, Position } from "./learning";
 
@@ -131,16 +131,45 @@ export const cubeLessons = [
 export function pairMove([from_point, to_point]: Pair): Move {
   return { from_point, to_point, from_bar: from_point === null, to_borne_off: to_point === null };
 }
-export function label(m: Move) {
-  return (m.from_point ?? "Bar") + " → " + (m.to_point ?? "Off");
-}
 export function nextMoves(sequences: Sequences, draft: Move[]) {
   const result = new Map<string, Move>();
   for (const sequence of sequences) {
     if (sequence.length <= draft.length || draft.some((m, i) =>
       m.from_point !== sequence[i][0] || m.to_point !== sequence[i][1])) continue;
     const move = pairMove(sequence[draft.length]);
-    result.set(label(move), move);
+    result.set(moveToLabel(move), move);
   }
   return [...result.values()];
+}
+
+// The rules supply legal continuations. A tap only chooses between those,
+// preferring the active die and falling back if this checker can't use it.
+export function practiceRoll(position: Position, draft: Move[], moves: Move[], swapped: boolean) {
+  const { player, board_before, dice_roll: { die_1, die_2 } } = position;
+  const high = Math.max(die_1, die_2);
+  const low = Math.min(die_1, die_2);
+  const distance = (point: number) => player === "WHITE" ? point : 25 - point;
+  function usesFirstDie(move: Move, die: number) {
+    const from = move.from_point === null ? 25 : distance(move.from_point);
+    if (move.to_point !== null) return from - distance(move.to_point) === die;
+    // A larger die can only take off the furthest checker.
+    return from === die || (from < die && !board_before.points.some((p, i) =>
+      p.owner === player && distance(i + 1) > from));
+  }
+
+  // A drag, move-list choice, or blocked first die can change the order.
+  // Derive it from the draft so Undo restores the player's preference.
+  const starts = draft.length ? [draft[0]] : moves;
+  const canHigh = starts.some(m => usesFirstDie(m, high));
+  const canLow = starts.some(m => usesFirstDie(m, low));
+  const lowFirst = canLow && (!canHigh || swapped);
+  const dice = lowFirst ? [low, high] : [high, low];
+  const canSwap = !draft.length && high !== low && canHigh && canLow;
+  const active = !moves.length ? null : dice[draft.length ? 1 : 0];
+  function tap(source: number | null): Move | undefined {
+    const choices = moves.filter(m => m.from_point === source);
+    if (choices.length < 2 || draft.length) return choices[0];
+    return choices.find(m => usesFirstDie(m, dice[0])) ?? choices[0];
+  }
+  return { dice, canSwap, active, tap, moves };
 }

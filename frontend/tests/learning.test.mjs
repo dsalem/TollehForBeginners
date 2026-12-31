@@ -5,7 +5,7 @@ import { checkerTrend, localDay, readProgress, recordCubeReview, recordLearningM
 import { dailyPositions } from "../app/lib/dailyPositions.ts";
 import { analyzeOffline } from "../app/lib/offlineMatch.ts";
 import { boardHash } from "../app/lib/offlineRules.ts";
-import { cubeLessons, dailyPuzzle, drill, lessons, nextMoves, pairMove } from "../app/lib/practice.ts";
+import { cubeLessons, dailyPuzzle, drill, lessons, nextMoves, pairMove, practiceRoll } from "../app/lib/practice.ts";
 import { planTurn } from "../app/lib/turnPlayback.ts";
 
 const storage = new Map();
@@ -64,6 +64,68 @@ test("guided steps actually make a point, hit, re-enter and bear off", () => {
   assert.equal(boards[2].bar_counts.BLACK, 1);
   assert.equal(boards[3].bar_counts.WHITE, 0);
   assert.equal(boards[4].borne_off_counts.WHITE, 15);
+});
+
+test("one tap per guided step handles the prescribed die, the bar and bearing off", () => {
+  for (const { board, moves } of lessons) {
+    const draft = [];
+    for (const pair of moves) {
+      const roll = practiceRoll(board, draft, nextMoves([moves], draft), false);
+      assert.equal(roll.canSwap, false);
+      assert.equal(roll.tap(12), undefined);
+      const step = roll.tap(pair[0]);
+      assert.deepEqual(step, pairMove(pair));
+      if (step.to_point !== null) assert.equal(roll.active, (step.from_point ?? 25) - step.to_point);
+      draft.push(step);
+    }
+    const finished = practiceRoll(board, draft, [], false);
+    assert.equal(finished.active, null);
+    assert.equal(finished.tap(moves[0][0]), undefined);
+  }
+});
+
+test("practice taps prefer the higher die, respect swaps and track a forced fallback through undo", () => {
+  const position = drill("openings", 0);
+  const { sequences } = analyzeOffline(position);
+  const first = practiceRoll(position, [], nextMoves(sequences, []), false);
+  assert.equal(first.canSwap, true);
+  assert.deepEqual(first.tap(8), pairMove([8, 5]));
+  const swapped = practiceRoll(position, [], nextMoves(sequences, []), true);
+  assert.deepEqual(swapped.tap(8), pairMove([8, 7]));
+  const fromBlocked = swapped.tap(13);
+  assert.deepEqual(fromBlocked, pairMove([13, 10]));
+  const next = practiceRoll(position, [fromBlocked], nextMoves(sequences, [fromBlocked]), true);
+  assert.equal(next.active, 1);
+  assert.equal(next.canSwap, false);
+  assert.deepEqual(next.tap(6), pairMove([6, 5]));
+  assert.equal(practiceRoll(position, [], nextMoves(sequences, []), true).active, 1);
+});
+
+test("a Black retry can enter from the bar with either die", () => {
+  const position = structuredClone(drill("openings", 0));
+  position.player = "BLACK";
+  position.board_before.points[0].checker_count--;
+  position.board_before.bar_counts.BLACK++;
+  const moves = nextMoves(analyzeOffline(position).sequences, []);
+  assert.deepEqual(practiceRoll(position, [], moves, false).tap(null), pairMove([null, 3]));
+  assert.deepEqual(practiceRoll(position, [], moves, true).tap(null), pairMove([null, 1]));
+});
+
+test("daily doubles allow all four taps, then lock the completed turn", () => {
+  const day = dailyPositions.findIndex(([, , [a, b]]) => a === b);
+  const { position } = dailyPuzzle(day);
+  const { sequences, analysis } = analyzeOffline(position);
+  const draft = [];
+  for (const move of analysis.best_move.move.moves) {
+    const roll = practiceRoll(position, draft, nextMoves(sequences, draft), false);
+    assert.equal(roll.canSwap, false);
+    const step = roll.tap(move.from_point);
+    assert.equal(step.to_point, move.to_point);
+    draft.push(step);
+  }
+  assert.equal(draft.length, 4);
+  assert.equal(practiceRoll(position, draft, nextMoves(sequences, draft), false).active, null);
+  assert.equal(analyzeOffline(position, draft).feedback.classification, "GOOD");
 });
 
 test("candidate continuations preserve both die orders and deduplicate common prefixes", () => {

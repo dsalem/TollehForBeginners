@@ -10,8 +10,8 @@ export const pieces = {
 };
 export type PieceStyle = keyof typeof pieces;
 export type TableStyle = keyof typeof tables;
-export type Preferences = { table: TableStyle; pieces: PieceStyle; sound: boolean; risk: boolean };
-export const defaults: Preferences = { table: "walnut", pieces: "classic", sound: false, risk: true };
+export type Preferences = { table: TableStyle; pieces: PieceStyle; sound: boolean; risk: boolean; pauseReview: boolean };
+export const defaults: Preferences = { table: "walnut", pieces: "classic", sound: false, risk: true, pauseReview: true };
 
 const key = "tolleh_table_v1";
 export function loadPreferences(): Preferences {
@@ -22,6 +22,7 @@ export function loadPreferences(): Preferences {
       pieces: Object.hasOwn(pieces, v.pieces) ? v.pieces : defaults.pieces,
       sound: v.sound === true,
       risk: v.risk !== false,
+      pauseReview: v.pauseReview !== false,
     };
   } catch { return defaults; }
 }

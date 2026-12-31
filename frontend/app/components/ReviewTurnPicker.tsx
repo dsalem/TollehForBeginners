@@ -21,7 +21,7 @@ export default function ReviewTurnPicker({ turns, mistakes, index, scope, onSele
     const { player, dice_roll } = turns[i];
     return (
       <option key={i} value={`${group}/${i}`}>
-        Before turn {i + 1} · {player === "WHITE" ? "White" : "Black"} · {dice_roll.die_1}–{dice_roll.die_2}
+        Turn {i + 1} · {player === "WHITE" ? "White" : "Black"} · {dice_roll.die_1}–{dice_roll.die_2}
       </option>
     );
   };

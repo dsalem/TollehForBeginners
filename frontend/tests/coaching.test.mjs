@@ -57,9 +57,11 @@ test("preferences survive reload and ignore unusable saved themes", t => {
   let saved;
   globalThis.localStorage = { getItem: () => saved, setItem: (_, data) => { saved = data; } };
   t.after(() => { delete globalThis.localStorage; });
-  const chosen = { table: "coast", pieces: "ruby", sound: true, risk: false };
+  const chosen = { table: "coast", pieces: "ruby", sound: true, risk: false, pauseReview: false };
   savePreferences(chosen);
   assert.deepEqual(loadPreferences(), chosen);
+  saved = '{"table":"coast","pieces":"ruby","sound":true,"risk":false}';
+  assert.deepEqual(loadPreferences(), { ...chosen, pauseReview: true });
   saved = '{"table":"constructor","pieces":"removed"}';
   assert.deepEqual(loadPreferences(), defaults);
   saved = "broken";

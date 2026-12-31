@@ -1,15 +1,17 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import type { BoardState, DiceRoll, SingleCheckerMovePayload as Move, TurnMoveResponse } from "../lib/boardAdapter";
+import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
+import { moveToLabel, type BoardState, type SingleCheckerMovePayload as Move, type TurnMoveResponse } from "../lib/boardAdapter";
 import { planTurn } from "../lib/turnPlayback";
 import { analyzeOffline } from "../lib/offlineMatch";
+import { legalTurns } from "../lib/offlineRules";
 import { cubeAction, type CubeDecision, type CubeAction } from "../lib/cubeReview";
 import {
   checkerTrend, localDay, readProgress, recordLesson, skills, streak, summarize,
   type LearningStart, type Position, type Skill,
 } from "../lib/learning";
-import { clues, cubeLessons, dailyPuzzle, drill, label, lessons, nextMoves, type Sequences } from "../lib/practice";
+import { clues, cubeLessons, dailyPuzzle, drill, lessons, nextMoves, practiceRoll, type Sequences } from "../lib/practice";
+import MoveSequence from "./MoveSequence";
 import css from "./LearningCenter.module.css";
 
 type Props = { apiBase: string | null; start: LearningStart; userId?: string; onClose: () => void };
@@ -179,7 +181,6 @@ type Grading = {
   explanation?: { best_reasons: string[]; your_drawbacks: string[] } | null;
 };
 type Result = {
-  sequences: Sequences;
   analysis: { best_move: { move: TurnMoveResponse } | null; ranking_method: string };
   feedback: Grading | null;
 };
@@ -208,24 +209,38 @@ function Exercise({ position, lesson, daily, hint, next, nextText, finish, apiBa
   const [reload, setReload] = useState(0);
   const [show, setShow] = useState(false);
   const [clue, setClue] = useState(false);
-  const [source, setSource] = useState<number | null>();
+  const [swapped, setSwapped] = useState(false);
+  const [basic, setBasic] = useState(!apiBase);
   const { board_before, player, dice_roll } = position;
+  // Let the player move immediately, even while the server ranks the plays.
+  const sequences = useMemo<Sequences>(() => lesson ? [lesson.moves] :
+    legalTurns(board_before, player, dice_roll).map(t => t.moves.map(m => [m.from_point, m.to_point])),
+  [lesson, board_before, player, dice_roll]);
   const done = useRef(finish);
   done.current = finish;
   useEffect(() => {
     if (lesson) return;
     const controller = new AbortController();
+    const server = basic ? null : apiBase;
+    const timeout = server ? window.setTimeout(() => {
+      controller.abort();
+      setBasic(true);
+    }, 8000) : undefined;
     setError(false);
-    void analyze(apiBase, position, controller.signal, attempt).then((res) => {
+    void analyze(server, position, controller.signal, attempt).then((res) => {
       if (controller.signal.aborted) return;
       setData(res);
       setFeedback(res.feedback);
       if (res.feedback?.classification === "GOOD") done.current();
-    }).catch(() => { if (!controller.signal.aborted) setError(true); });
-    return () => controller.abort();
-  }, [apiBase, position, lesson, attempt, reload]);
+    }).catch(() => {
+      if (controller.signal.aborted) return;
+      if (server) setBasic(true);
+      else setError(true);
+    }).finally(() => window.clearTimeout(timeout));
+    return () => { window.clearTimeout(timeout); controller.abort(); };
+  }, [apiBase, basic, position, lesson, attempt, reload]);
 
-  const moves = nextMoves(lesson ? [lesson.moves] : data?.sequences ?? [], draft);
+  const moves = nextMoves(sequences, draft);
   const complete = !!draft.length && !moves.length;
   const best = data?.analysis.best_move?.move.moves ?? [];
   const visible = show ? best : draft;
@@ -233,13 +248,13 @@ function Exercise({ position, lesson, daily, hint, next, nextText, finish, apiBa
   const passed = feedback?.classification === "GOOD" || (!!lesson && complete);
   const checking = !!attempt && !feedback;
   const locked = checking || show || !!feedback || passed;
+  const roll = practiceRoll(position, visible, locked ? [] : moves, swapped);
   const add = (move: Move) => {
-    setSource(undefined);
     setDraft([...draft, move]);
     if (lesson && draft.length + 1 === lesson.moves.length) finish();
   };
   function reset() {
-    setSource(undefined);
+    setSwapped(false);
     setShow(false);
     setDraft([]);
     setAttempt(undefined);
@@ -247,24 +262,26 @@ function Exercise({ position, lesson, daily, hint, next, nextText, finish, apiBa
   }
 
   return <div className={css.stage}>
-    <PracticeBoard board={board} dice={dice_roll} moves={locked ? [] : moves} source={source} select={setSource} play={add} />
+    <PracticeBoard board={board} turn={{ ...roll, play: add, swap: () => setSwapped(!swapped) }} />
     <div className={css.panel}>
-      <h3>{color(player)} · {dice_roll.die_1}–{dice_roll.die_2}{dice_roll.die_1 === dice_roll.die_2 ? " · Doubles" : ""}</h3>
+      <h3>{color(player)} · {roll.dice.join("–")}{dice_roll.die_1 === dice_roll.die_2 ? " · Doubles" : ""}</h3>
       {(position.match_length ?? 1) > 1 && position.score_before &&
         <small>White {position.score_before.WHITE} · Black {position.score_before.BLACK} · First to {position.match_length} · Cube ×{position.cube_value}</small>}
       {lesson && !passed && <p>{lesson.task}</p>}
       {error ? <div role="alert"><p>Couldn’t load the analysis. Your match is unchanged.</p>
         <button onClick={() => setReload(reload + 1)}>Retry</button></div> :
-        !data && !lesson ? <p role="status">Preparing the position…</p> :
-        !lesson && !best.length ? <p>No legal play on this roll.</p> : <>
-        {visible.length > 0 && <b className={css.play}>{show ? "Recommended · " : ""}{visible.map(label).join(" · ")}</b>}
+        !sequences.length ? <p>No legal play on this roll.</p> : <>
+        {visible.length > 0 && <b className={css.play} role="status">
+          {show ? "Recommended · " : ""}<MoveSequence turn={{ moves: visible }} />
+        </b>}
         {!locked && !complete && <>
-          <p>{source === undefined ? "Tap a gold outline, then a landing point. Or choose a move below." : "Choose a highlighted destination."}</p>
-          <div className={css.choices}>
-            {moves.filter((m) => source === undefined || m.from_point === source).map((m) =>
-              <button key={label(m)} onClick={() => add(m)}>{label(m)}</button>)}
-            {source !== undefined && <button onClick={() => setSource(undefined)}>Cancel</button>}
-          </div>
+          <p>Tap a highlighted checker to play {roll.active}{roll.canSwap ? " if possible. Tap the dice to swap or drag a checker to choose its destination." : "."}</p>
+          <details className={css.options}>
+            <summary>Legal moves</summary>
+            <div className={css.choices}>
+              {moves.map((m) => <button key={moveToLabel(m)} onClick={() => add(m)}>{moveToLabel(m)}</button>)}
+            </div>
+          </details>
         </>}
         {complete && !lesson && !show && !feedback &&
           <button className="primary" disabled={checking} onClick={() => setAttempt(draft)}>{checking ? "Checking…" : "Check my play"}</button>}
@@ -273,61 +290,94 @@ function Exercise({ position, lesson, daily, hint, next, nextText, finish, apiBa
           <p>{lesson?.why ?? (passed || show ? feedback?.explanation?.best_reasons[0] : feedback?.explanation?.your_drawbacks[0]) ??
             (passed ? "You found a strong play for this roll." : show ? "Try it again from the original position." : "Try a different combination of moves.")}</p>
         </div> : null}
-        {clue && !show && !passed && <p className={css.note}>{hint ?? (
+        {clue && !show && !passed && (hint || best.length > 0) && <p className={css.note}>{hint ?? (
           best[0].from_bar ? "Start by returning from the bar." : best[0].to_borne_off ? "Try taking a checker off." :
           `Consider moving a checker from point ${best[0].from_point}.`)}</p>}
         {!passed && !checking && <div className={css.controls}>
           {show || feedback ? <button onClick={reset}>Try again</button> :
-            draft.length > 0 && <button onClick={() => { setSource(undefined); setDraft(draft.slice(0, -1)); }}>Undo</button>}
+            draft.length > 0 && <button onClick={() => setDraft(draft.slice(0, -1))}>Undo</button>}
           {!lesson && !show && <>
-            <button onClick={() => setClue(!clue)}>{clue ? "Hide clue" : "Clue"}</button>
-            {(!daily || feedback) && <button onClick={() => { setShow(true); setSource(undefined); }}>Show answer</button>}
+            <button disabled={!hint && !best.length} onClick={() => setClue(!clue)}>{clue ? "Hide clue" : "Clue"}</button>
+            {(!daily || feedback) && <button disabled={!best.length} onClick={() => setShow(true)}>Show answer</button>}
           </>}
         </div>}
         {(show || passed) && <button className="primary" onClick={next}>{nextText}</button>}
-        {data && (!apiBase || data.analysis.ranking_method.includes("fallback")) && <small>Basic evaluator estimate</small>}
+        {data && (basic || !apiBase || data.analysis.ranking_method.includes("fallback")) && <small>Basic evaluator estimate</small>}
       </>}
-      {!lesson && <small>Practice only · Scores and ratings stay unchanged</small>}
     </div>
   </div>;
 }
 
-function PracticeBoard({ board, dice, moves = [], source, select, play }: {
-  board: BoardState; dice?: DiceRoll; moves?: Move[]; source?: number | null;
-  select?: (source?: number | null) => void; play?: (move: Move) => void;
+function PracticeBoard({ board, turn }: {
+  board: BoardState;
+  turn?: ReturnType<typeof practiceRoll> & { swap: () => void; play: (move: Move) => void };
 }) {
+  const drag = useRef<{ id: number; x: number; y: number; moved: boolean }>();
+  const [source, setSource] = useState<number | null>();
+  const targets = turn?.moves.filter(m => m.from_point === source) ?? [];
+  const checker = (point: number | null) => {
+    const move = turn?.tap(point);
+    return {
+      disabled: !move,
+      "data-selected": point === source,
+      onPointerDown(e: PointerEvent<HTMLButtonElement>) {
+        if (!move || !e.isPrimary || e.button !== 0) return;
+        e.currentTarget.setPointerCapture(e.pointerId);
+        drag.current = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
+        setSource(point);
+      },
+      onClick(e: React.MouseEvent) {
+        // Pointer capture also sends the click to the source after a drag.
+        if (e.detail && drag.current?.moved) return;
+        if (move) turn?.play(move);
+      },
+    };
+  };
+  function movePointer(e: PointerEvent) {
+    const start = drag.current;
+    if (start?.id === e.pointerId && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 8) {
+      start.moved = true;
+    }
+  }
+  function drop(e: PointerEvent<HTMLDivElement>) {
+    if (source === undefined || e.pointerId !== drag.current?.id) return;
+    setSource(undefined);
+    movePointer(e);
+    if (!drag.current.moved) return;
+    const to = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>("[data-point]");
+    if (!to || !e.currentTarget.contains(to)) return;
+    const move = targets.find(m => (m.to_point ?? "off").toString() === to.dataset.point);
+    if (move) turn?.play(move);
+  }
   const piles = (n: number) => {
     const p = board.points[n - 1];
-    const sourceAllowed = moves.some((m) => m.from_point === n);
-    const target = moves.find((m) => m.from_point === source && m.to_point === n);
-    return <button key={n} data-bottom={n < 13} data-green={n % 2 === 0} data-selected={source === n}
+    return <button key={n} {...checker(n)} data-point={n} data-bottom={n < 13} data-green={n % 2 === 0}
       aria-label={`Point ${n}, ${p.owner ? p.checker_count + " " + color(p.owner) : "empty"}`}
-      disabled={!(sourceAllowed || target)} data-target={!!target}
-      onClick={() => target ? play?.(target) : select?.(source === n ? undefined : n)}>
+      data-target={targets.some(m => m.to_point === n)}>
       <b>{n}</b>
       {Array.from({ length: Math.min(5, p.checker_count) }, (_, i) =>
         <i key={i} data-side={p.owner}>{i === 4 && p.checker_count > 5 && p.checker_count}</i>)}
     </button>;
   };
-  const off = moves.find((m) => m.from_point === source && m.to_borne_off);
-  return <div className={css.table}>
+  return <div className={css.table} onPointerMove={movePointer} onPointerUp={drop}
+    onLostPointerCapture={() => setSource(undefined)}>
     <div className={css.board}>
       {Array.from({ length: 12 }, (_, i) => piles(i + 13))}
-      <button className={css.bar} disabled={!moves.some((m) => m.from_bar)} data-selected={source === null}
-        onClick={() => select?.(source === null ? undefined : null)}>
+      <button className={css.bar} {...checker(null)}>
         {!!board.bar_counts.BLACK && <i data-side="BLACK">{board.bar_counts.BLACK}</i>}
         Bar
         {!!board.bar_counts.WHITE && <i data-side="WHITE">{board.bar_counts.WHITE}</i>}
       </button>
-      {dice && <div className={css.dice} aria-hidden>
-        {[dice.die_1, dice.die_2].map((die, i) => <span key={i}>{String.fromCodePoint(0x267f + die)}</span>)}
+      {turn && <div className={css.dice}>
+        <button aria-label={turn.canSwap ? "Swap dice" : "Dice"} onClick={turn.swap} disabled={!turn.canSwap}>
+          {turn.dice.map((die, i) => <span key={i} data-active={die === turn.active}>{String.fromCodePoint(0x267f + die)}</span>)}
+        </button>
       </div>}
       {Array.from({ length: 12 }, (_, i) => piles(12 - i))}
     </div>
-    <div className={css.tray}>
+    <div className={css.tray} data-point="off" data-target={targets.some(m => m.to_borne_off)}>
       <span>White · {board.borne_off_counts.WHITE} off</span>
       <span>Black · {board.borne_off_counts.BLACK} off</span>
-      {off && <button onClick={() => play?.(off)}>Bear off</button>}
     </div>
   </div>;
 }

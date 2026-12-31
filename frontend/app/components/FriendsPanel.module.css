@@ -22,8 +22,28 @@
   font-size: 14px;
 }
 
+.shortcuts {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  padding-top: 15px;
+  border-top: 1px solid var(--line);
+}
+
+.shortcuts > button {
+  gap: 10px;
+  padding: 9px 6px;
+  min-height: 46px;
+  background: transparent;
+  border: 0;
+}
+
+.shortcuts > button + button {
+  border-top: 1px solid #e6ddcc;
+  border-radius: 0;
+}
+
 .learn {
-  margin: -10px 0 -6px;
+  margin-bottom: 4px;
 }
 
 .learn button {
@@ -32,18 +52,17 @@
   justify-content: center;
   gap: 7px;
   color: var(--green);
-  border-color: #aabfaf;
-  background: #e8f0e4;
+  min-height: 46px;
 }
 
 .learn svg {
   flex: none;
 }
 
-.learn button:last-child {
-  background: #f9eacb;
-  color: #734419;
-  border-color: #dec494;
+@media (max-width: 360px) {
+  .learn svg {
+    display: none;
+  }
 }
 
 .rematch {

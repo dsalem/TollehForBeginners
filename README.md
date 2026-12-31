@@ -1,6 +1,6 @@
 # Tolleh — Backgammon for Beginners
 
-Play against the computer, share a board locally, or create an online lobby and give a friend the six-character code. Choose **How to play** for the rules. Tap a highlighted checker to use the active die, drag it to a highlighted destination, or choose a move from the list. Tap the dice to swap their order before moving. **Undo** on the left takes back one checker move at a time. After your last move, choose **Finish turn** on the right to commit your turn. Both controls are also in the turn panel.
+Play against the computer, share a board locally, or create an online lobby and give a friend the six-character code. Choose **How to play** for the rules. Tap a highlighted checker to use the active die, drag it to a highlighted destination, or expand **Legal moves** to choose from the list. Tap the dice to swap their order before moving. **Undo** on the left takes back one checker move at a time. After your last move, choose **Finish turn** on the right to commit your turn. Both controls are also in the turn panel.
 
 The pip counters by the trays show each side’s remaining distance, including 25 pips per checker on the bar. They follow the position as you move, undo or review a turn, including in full screen.
 
@@ -20,10 +20,14 @@ All four offline opponents use the basic evaluator. Expect different recommendat
 
 Choose **Learn & practice** on the new game screen. Practice never changes a match, score or rating.
 
-- **Interactive tutorial** walks you through moving, blocking a point, hitting, returning from the bar and bearing off. Tap a highlighted source and destination or choose a move from the list.
+Tap a highlighted checker or the bar once to play the active die. If that die is blocked for this checker, the other die plays when legal. Before moving, tap the dice to swap their order. You can also drag a checker to a highlighted destination or pick a move under **Legal moves**. **Undo** takes back one move.
+
+- **Interactive tutorial** walks you through moving, blocking a point, hitting, returning from the bar and bearing off. Each step highlights the checker to move.
 - **Practice by skill** offers openings, checker safety, hitting, bearing off and doubling decisions. For checker puzzles, use **Clue** for a nudge, then **Check my play** to grade a complete turn. Equivalent moves in a different order count.
 - **Daily puzzle** changes at local midnight. Find a **Good** play in a midgame position with at least 20 possible outcomes. Doubles give you four moves. Use **Clue** for a hint or **Show answer** after a missed attempt. Solving on consecutive days builds a streak.
 - **My progress** shows accuracy by skill and suggests what to practice. Compare recent checker accuracy with earlier matches, or open **Retry your mistakes** for positions from your own games.
+
+If the server is slow or unavailable, you can still play. Your device grades the exercise using the basic evaluator. Look for **Basic evaluator estimate** when this simpler analysis is in use. Its recommendations can differ from GNU Backgammon’s.
 
 Progress stays in this browser, separately for each account and for guests. It covers the last 20 completed computer and online matches, with up to four checker mistakes and three cube mistakes per match. Checker accuracy counts good plays among graded decisions and skips forced plays when identified. Cube accuracy counts correct and close decisions. Clearing site data removes the saved exercises, lesson progress and streak.
 
@@ -31,15 +35,15 @@ Progress stays in this browser, separately for each account and for guests. It c
 
 Against the computer, **Get hint** suggests a continuation from your current draft. **Try** adds one checker move for you to review. Forced moves and passes play automatically. As you move, the hit preview counts how many of the 36 possible rolls would let your opponent hit at least one checker. A roll can threaten several points, so the individual counts may overlap. **If you stopped here** describes a partial turn. Check again after using both dice.
 
-The coach points out strong plays and pauses on mistakes. **Try again** opens a separate practice board with the original dice and position. **Show answer** reveals the recommendation directly. **Back to play** continues the match with your original move committed. Turn off **Pause to review mistakes** to keep playing without interruptions.
+The coach points out strong plays and pauses on mistakes. **Try again** opens a separate practice board with the original dice and position. **Show answer** reveals the recommendation directly. **Back to play** continues the match with your original move committed. In **Table settings**, turn off **Pause to review mistakes** to keep playing without interruptions.
 
-Open **Match review** to inspect earlier positions. Blue dots mark your move and yellow dots and numbered arrows show the recommendation. Choose **Details** on a smaller board or in full screen, then **Analysis details** for the equity comparison.
+Open **Match review** and choose **All turns** or **Mistakes**. Blue dots mark the played move. Yellow dots and numbered arrows show the recommendation. Repeated steps share an arrow. Use the play button beside a move to replay it, or **Hide markers** to see the original position. Expand **Analysis details** for the equity comparison and more coaching. In full screen or on a phone held sideways, open **Details** first.
 
 In a one-point match, hints and reviews use your chance of winning. A gammon or backgammon has no extra value. The same applies in longer matches when an ordinary win at the current cube value would finish the match for either player.
 
 After the match, choose **Retry biggest mistake** to practice the costliest play or **Review mistakes** to step through the original turns. Replay a move and compare it with the recommendation. Pick any turn under **All turns**. **Results** returns to the final score. If you made no mistakes, choose **Review game**.
 
-In longer matches, the recap between games shows the points earned and the new score. Expand **Game scores** to see how the match unfolded. The win chance chart starts at the biggest swing. Move its slider and choose **Review turn** to see what happened.
+In longer matches, the recap between games shows the points earned and the new score. Expand **Game scores** to see how the match unfolded. On the results screen, **Performance details** shows the full rating breakdown. Open **Dice luck and win chance** for the chart, which starts at the biggest swing. Move its slider and choose **Review turn** to see what happened.
 
 Computer and online opponent turns play one move at a time. Use **Skip animation** to jump ahead or **Replay last turn** before rolling to see it again. Tap your next legal move while a checker is moving to speed up the sequence. Press Space to roll when the board is ready and no control has keyboard focus.
 
@@ -73,7 +77,7 @@ The **Device record** counts matches on this browser. Resetting it leaves learni
 
 ## Resigning a game
 
-On your turn, choose **Menu → Resign game** or use **Resign game** in the turn panel. A single gives your opponent the current cube value. A double (gammon) gives twice that value. Only a single is offered once you’ve borne off a checker or a single would decide the match.
+On your turn, open **Menu** on the board or in the turn panel and choose **Resign game**. A single gives your opponent the current cube value. A double (gammon) gives twice that value. Only a single is offered once you’ve borne off a checker or a single would decide the match.
 
 Check the points before confirming. Your opponent can accept or decline. The computer accepts a match win and can decline if playing on looks worth more. A decline preserves the turn and dice. Acceptance discards uncommitted moves and starts the next game unless the match is over.
 

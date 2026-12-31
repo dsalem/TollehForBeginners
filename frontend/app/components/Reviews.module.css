@@ -3,7 +3,6 @@
   gap: 10px;
   align-items: center;
   color: var(--green);
-  margin-block: -6px;
 }
 .historyButton span {
   margin-left: auto;
@@ -27,7 +26,7 @@
 }
 .dialog[open] { display: flex; flex-direction: column; }
 .dialog::backdrop { background: #051e19d9; }
-.dialog header, .historyRow, .match > span, .candidate > div, .summary > div:first-child {
+.dialog header, .historyRow, .match > span, .candidate > div {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -87,13 +86,12 @@
   border-radius: 10px;
   font-size: 14px;
 }
-.summary > div:first-child { flex-wrap: wrap; gap: 4px; }
-.summary small { font-size: 12px; line-height: 1.35; }
+.summary small { font-size: 13px; line-height: 1.4; }
 .summary progress { width: 100%; height: 7px; accent-color: var(--green); }
 .turns { display: flex; flex-wrap: wrap; gap: 5px; }
 .summary button, .dialog .candidate button {
   padding: 5px 8px;
-  min-height: 34px;
+  min-height: 40px;
   font-size: 13px;
   border-color: #bdcbbc;
   font-weight: 600;
@@ -110,11 +108,4 @@
 }
 .candidate b { font-size: 19px; }
 .candidate[data-played="true"] { border-color: #6d9881; background: #edf4e9; }
-.candidate strong { white-space: pre-wrap; }
-:global(.match-controls) .rolloutButton { color: #593910; background: #ffedcd; }
-@media (max-width: 880px) {
-  :global(.match-controls):has(.rolloutButton) :global(.review-keys) { display: none; }
-}
-@media (max-width: 420px) {
-  :global(.match-controls):has(.rolloutButton) > button { padding-inline: 5px; font-size: 12px; }
-}
+.candidate button { flex: none; }
